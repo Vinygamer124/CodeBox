@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -46,8 +46,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete debug-latest --cleanup-tag --yes || true
-          gh release create debug-latest CodeBox-debug.apk \
-            --prerelease \
-            --title "Debug build #${{ github.run_number }}" \
-            --notes "Commit ${{ github.sha }}" \
-            --target "${{ github.sha }}"
+          for i in 1 2 3; do
+            gh release create debug-latest CodeBox-debug.apk \
+              --prerelease \
+              --title "Debug build #${{ github.run_number }}" \
+              --notes "Commit ${{ github.sha }}" \
+              --target "${{ github.sha }}" && exit 0
+            sleep 5
+            gh release delete debug-latest --cleanup-tag --yes || true
+          done
+          exit 1

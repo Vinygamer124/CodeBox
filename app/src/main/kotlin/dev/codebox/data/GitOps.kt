@@ -11,6 +11,7 @@ import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.transport.CredentialsProvider
+import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.URIish
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
@@ -134,21 +135,63 @@ class GitOps(private val store: Store) {
     fun pull(dir: File, pm: ProgressMonitor = NullProgressMonitor.INSTANCE) = open(dir).use { pullG(it, pm) }
 
     private fun pushG(g: Git, pm: ProgressMonitor, setUpstream: Boolean = true): String {
-        val results = g.push().setCredentialsProvider(credsFor(originOf(g))).setProgressMonitor(pm).call()
+        val repo = g.repository
+        val full = repo.fullBranch.orEmpty()
+        if (!full.startsWith("refs/heads/")) throw IOException("Push rejected: HEAD is detached. Checkout a branch first.")
+        val br = repo.branch
+        val creds = credsFor(originOf(g))
+
+        // Files that are NOT committed are never part of a push - say so loudly.
+        val st = g.status().call()
+        val uncommitted = st.added.size + st.changed.size + st.removed.size + st.modified.size +
+            st.missing.size + st.untracked.size + st.conflicting.size
+
+        // Always push the CURRENT branch to the same-named branch on origin (never rely on config/defaults).
+        val results = g.push().setRemote("origin").setRefSpecs(RefSpec("$full:$full"))
+            .setCredentialsProvider(creds).setProgressMonitor(pm).call()
         val sb = StringBuilder()
         var ok = true
+        var pushedSomething = false
         for (res in results) for (u in res.remoteUpdates) {
-            sb.append("${u.remoteName}: ${u.status}${u.message?.let { " ($it)" } ?: ""}\n")
-            if (u.status != RemoteRefUpdate.Status.OK && u.status != RemoteRefUpdate.Status.UP_TO_DATE) ok = false
+            when (u.status) {
+                RemoteRefUpdate.Status.UP_TO_DATE -> sb.append("${u.remoteName}: already up to date (no new commit to push)\n")
+                RemoteRefUpdate.Status.OK -> {
+                    pushedSomething = true
+                    sb.append("${u.remoteName}: pushed ${u.expectedOldObjectId?.name?.take(7) ?: "new"}..${u.newObjectId?.name?.take(7)}\n")
+                }
+                else -> {
+                    ok = false
+                    sb.append("${u.remoteName}: ${u.status}${u.message?.let { " ($it)" } ?: ""}\n")
+                }
+            }
         }
         if (!ok) throw IOException("Push rejected:\n$sb")
-        val br = g.repository.branch
-        val cfg = g.repository.config
-        if (setUpstream && br != null && cfg.getString("branch", br, "remote") == null) {
+
+        // Verify what GitHub really has now.
+        try {
+            val local = repo.resolve("HEAD")?.name
+            val remote = g.lsRemote().setRemote("origin").setHeads(true).setCredentialsProvider(creds).call()
+                .firstOrNull { it.name == full }?.objectId?.name
+            if (remote != null && local != null) {
+                if (remote != local) throw IOException("Push finished but origin/$br is at ${remote.take(7)}, local HEAD is ${local.take(7)}.")
+                sb.append("origin/$br = ${remote.take(7)} (matches local HEAD)\n")
+            }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            sb.append("(could not verify remote: ${e.message})\n")
+        }
+
+        val cfg = repo.config
+        if (setUpstream && cfg.getString("branch", br, "remote") == null) {
             cfg.setString("branch", br, "remote", "origin")
             cfg.setString("branch", br, "merge", "refs/heads/$br")
             cfg.save()
         }
+        if (uncommitted > 0)
+            sb.append("WARNING: $uncommitted change(s) are NOT committed, so they were NOT pushed. Use Commit, then Push (or just Sync).\n")
+        else if (!pushedSomething)
+            sb.append("Nothing new was pushed - your local branch has no commits that origin lacks.\n")
         return "Push OK\n$sb"
     }
 

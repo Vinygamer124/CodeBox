@@ -22,6 +22,7 @@ import dev.codebox.data.Shell
 import dev.codebox.data.Store
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.eclipse.jgit.lib.ProgressMonitor
 import java.io.File
@@ -290,13 +291,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         bg { refreshBlocking(d) }
     }
 
+    // One git operation at a time: a double-tap on Sync/Push used to start two pushes, which
+    // made GitHub Actions cancel the first run (shown as an error) and could race with commit.
+    private val gitLock = Mutex()
+
     private fun gitTask(label: String, op: (File, ProgressMonitor) -> String) {
         val d = current ?: return
+        if (!gitLock.tryLock()) { snack = "Another git operation is still running…"; return }
         bg(label) {
             try {
-                snack = op(d, Progress { busy = "$label $it" }).trim().take(300).ifEmpty { "Done" }
+                snack = op(d, Progress { busy = "$label $it" }).trim().take(600).ifEmpty { "Done" }
             } finally {
                 refreshBlocking(d)
+                gitLock.unlock()
             }
         }
     }
@@ -310,7 +317,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun sync(msg: String) = gitTask("Syncing…") { d, p ->
         val sb = StringBuilder()
         if (git.status(d).changes.isNotEmpty()) sb.append(git.commitAll(d, msg.ifBlank { "Update from CodeBox" })).append('\n')
-        sb.append(git.pull(d, p)).append('\n')
+        try {
+            sb.append(git.pull(d, p)).append('\n')
+        } catch (e: Exception) {
+            // Keep the commit info visible and do not push a half-merged state.
+            throw java.io.IOException("$sb(committed locally, but NOT pushed)\n${e.message}")
+        }
         sb.append(git.push(d, p))
         sb.toString()
     }
