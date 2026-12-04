@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package dev.codebox.ui
 
@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -77,6 +79,8 @@ import java.io.File
 fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var switcher by remember { mutableStateOf(false) }
+    var termInput by rememberSaveable { mutableStateOf("") }
+    val imeOpen = WindowInsets.isImeVisible
     val repo = vm.current ?: return
 
     BackHandler { if (tab == 0 && !vm.atRoot()) vm.up() else vm.closeRepo() }
@@ -108,9 +112,15 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
             )
         },
         bottomBar = {
-            NavigationBar {
-                listOf("Files" to "📁", "Git" to "🌿", "Terminal" to "⌨️", "Build" to "🛠️").forEachIndexed { i, (label, emoji) ->
-                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(emoji) }, label = { Text(label) })
+            Column {
+                if (tab == 2) TerminalInputBar(vm, termInput) { termInput = it }
+                // Bàn phím đang mở ở tab Terminal thì ẩn thanh điều hướng cho rộng chỗ gõ
+                if (!(tab == 2 && imeOpen)) {
+                    NavigationBar {
+                        listOf("Files" to "📁", "Git" to "🌿", "Terminal" to "⌨️", "Build" to "🛠️").forEachIndexed { i, (label, emoji) ->
+                            NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(emoji) }, label = { Text(label) })
+                        }
+                    }
                 }
             }
         }
@@ -287,55 +297,60 @@ fun GitTab(vm: AppViewModel) {
 
 @Composable
 fun TerminalTab(vm: AppViewModel) {
-    var input by rememberSaveable { mutableStateOf("") }
-    var hIdx by remember { mutableIntStateOf(-1) }
     val list = rememberLazyListState()
     LaunchedEffect(vm.term.size) { if (vm.term.isNotEmpty()) list.scrollToItem(vm.term.size - 1) }
 
+    SelectionContainer(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = list,
+            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
+            contentPadding = PaddingValues(10.dp)
+        ) {
+            items(vm.term.size) { i ->
+                val t = vm.term[i]
+                Text(
+                    t.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
+                    color = when (t.kind) {
+                        0 -> MaterialTheme.colorScheme.primary
+                        2 -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                )
+            }
+        }
+    }
+}
+
+/** Ô nhập lệnh — đặt trong bottomBar của Scaffold nên luôn nằm sát đáy, không bị thanh điều hướng/bàn phím che. */
+@Composable
+fun TerminalInputBar(vm: AppViewModel, input: String, onInput: (String) -> Unit) {
+    var hIdx by remember { mutableIntStateOf(-1) }
+
     fun submit() {
         val l = input
-        input = ""; hIdx = -1
+        onInput(""); hIdx = -1
         vm.runCommand(l)
     }
 
-    Column(Modifier.fillMaxSize()) {
-        SelectionContainer(Modifier.weight(1f)) {
-            LazyColumn(
-                state = list,
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
-                contentPadding = PaddingValues(10.dp)
-            ) {
-                items(vm.term.size) { i ->
-                    val t = vm.term[i]
-                    Text(
-                        t.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
-                        color = when (t.kind) {
-                            0 -> MaterialTheme.colorScheme.primary
-                            2 -> MaterialTheme.colorScheme.error
-                            else -> MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                }
-            }
-        }
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf("|", "/", "-", "~", "*", ">", "&&", "\"", "'", "git status").forEach { k ->
-                AssistChip(onClick = { input += if (k == "git status") "git status" else k }, label = { Text(k, fontFamily = FontFamily.Monospace) })
+                AssistChip(onClick = { onInput(input + k) }, label = { Text(k, fontFamily = FontFamily.Monospace) })
             }
             AssistChip(onClick = {
                 if (vm.history.isNotEmpty()) {
                     hIdx = if (hIdx < 0) vm.history.size - 1 else maxOf(0, hIdx - 1)
-                    input = vm.history[hIdx]
+                    onInput(vm.history[hIdx])
                 }
             }, label = { Text("↑ history") })
         }
-        Text(vm.prompt, Modifier.padding(horizontal = 12.dp), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        Text(vm.prompt, Modifier.padding(horizontal = 12.dp), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1)
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
-                value = input, onValueChange = { input = it },
+                value = input, onValueChange = onInput,
                 modifier = Modifier.weight(1f), singleLine = true, enabled = !vm.termBusy,
                 placeholder = { Text(if (vm.termBusy) "running…" else "command") },
                 textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
