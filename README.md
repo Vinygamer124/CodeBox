@@ -1,13 +1,18 @@
-# CodeBox
+## Busybox for Android NDK
+### osm0sis @ xda-developers
+*Static busybox binary for all Android architectures built with the NDK*
 
-Pocket GitHub workspace for Android (Kotlin · Jetpack Compose · Material 3).
-Clone, edit, commit, pull/push, run shell commands and read CI build errors — no Codespaces needed.
+### Links
+* [GitHub](https://github.com/Magisk-Modules-Repo/busybox-ndk)
+* [Support](https://is.gd/osm0_)
+* [Sponsor](https://github.com/sponsors/osm0sis)
+* [Donate](https://www.paypal.me/osm0sis)
 
-* Sign in with a GitHub Personal Access Token (scopes: `repo`, `workflow`). Stored encrypted with the Android Keystore.
-* Git runs on JGit (pure Java) – no external binaries.
-* Terminal is a built-in bash-like shell (pipes, `&&`, `;`, `>`/`>>`, globs, `$VARS`) with native `ls cat grep find sed zip unzip cp mv rm mkdir touch head tail wc echo git …`; anything else falls back to the device's `/system/bin` tools.
-* Build tab reads GitHub Actions runs for the active repo and extracts Kotlin/Gradle errors.
+### Description
+A byproduct of building my own busybox for my [AIK-mobile](https://is.gd/AIK__) package.
 
-## Build
-* Android Studio: open this folder (it uses Gradle 8.9 via `gradle/wrapper/gradle-wrapper.properties`).
-* CI: push to GitHub; `.github/workflows/build.yml` builds `CodeBox-debug.apk` and publishes it to the `debug-latest` release.
+Detects device (ARM/64, x86/_64, MIPS/64) to install the busybox binary, cleans up symlinks from any previous install and generates new ones. Detects and supports SuperSU/Magisk systemless installs.
+
+My build configs/patches are available here: [android-busybox-ndk](https://github.com/osm0sis/android-busybox-ndk)
+
+Please read the [release post](https://forum.xda-developers.com/t/tools-zips-scripts-osm0sis-odds-and-ends-multiple-devices-platforms.2239421/post-64228091) for info re: applet inclusion, zip renaming options and special features.

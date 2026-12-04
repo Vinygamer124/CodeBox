@@ -1,0 +1,52 @@
+Signature-Version: 1.0
+Created-By: 1.0 (Android SignApk)
+SHA1-Digest-Manifest: 2gzfARl0BJI4XuYp9bcoSVYBkFc=
+
+Name: META-INF/com/google/android/updater-script
+SHA1-Digest-Manifest: lBZBRCQnLanYTJuUv69HMvxUiOc=
+
+Name: busybox-mips64
+SHA1-Digest-Manifest: MSL7wM/z+VI6LzE+0sJ05doMFDc=
+
+Name: META-INF/com/google/android/update-binary
+SHA1-Digest-Manifest: ZGFNIzcUmT3swwZiLvHoIj9Sn3Y=
+
+Name: busybox-arm-selinux
+SHA1-Digest-Manifest: 3uVN4YMzcH/CnbGTcnVYuytZF1w=
+
+Name: busybox-arm
+SHA1-Digest-Manifest: InpSCM6mbNG0kOAEJgEsecNh1/8=
+
+Name: busybox-mips
+SHA1-Digest-Manifest: OhoFvAMv8C8lCikvYehn4b0VoWQ=
+
+Name: README.md
+SHA1-Digest-Manifest: IUK5ZELPzAJq6eX0481Kpq8zpZw=
+
+Name: busybox-x86_64
+SHA1-Digest-Manifest: 9fny9rTCewA5I1pEH6lyXx75sD0=
+
+Name: module.prop
+SHA1-Digest-Manifest: kNJKtM2CzcYJFOl8vWQ9X5Bggqs=
+
+Name: customize.sh
+SHA1-Digest-Manifest: B48USF3HgJOwNNc0KdQHlSJ4uJc=
+
+Name: busybox-x86-selinux
+SHA1-Digest-Manifest: IutBfaeibn3oi6aVelZ0l3f/ZyM=
+
+Name: busybox-arm64-selinux
+SHA1-Digest-Manifest: 9DJB0/C8wDyySiY8EKxhRpNH6XU=
+
+Name: busybox-x86_64-selinux
+SHA1-Digest-Manifest: JNRXxpH339ogFatws0vNMSz1zM8=
+
+Name: diffusion_config.sh
+SHA1-Digest-Manifest: 1vPRWIN66/kfBYoNjk1t+hqALWw=
+
+Name: busybox-x86
+SHA1-Digest-Manifest: okkTo4llwhrl3ZpKNPEXj34+vew=
+
+Name: busybox-arm64
+SHA1-Digest-Manifest: Yt6vLTSR7lrRvDG/LOv3NEgZAeA=
+
