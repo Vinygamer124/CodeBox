@@ -141,7 +141,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                 val shown = vm.remote.filter { it.fullName.contains(query, ignoreCase = true) }
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(shown, key = { it.fullName }) { r ->
-                        val dirName = r.fullName.replace('/', '__')
+                        val dirName = r.fullName.replace("/", "__")
                         val have = vm.local.firstOrNull { it.name == dirName }
                         ListItem(
                             headlineContent = { Text(r.fullName) },
