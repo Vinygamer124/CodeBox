@@ -1,0 +1,400 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package dev.codebox.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.Button
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.codebox.data.FileOps
+import java.io.File
+
+@Composable
+fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var switcher by remember { mutableStateOf(false) }
+    val repo = vm.current ?: return
+
+    BackHandler { if (tab == 0 && !vm.atRoot()) vm.up() else vm.closeRepo() }
+
+    Scaffold(
+        modifier = Modifier.imePadding(),
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { vm.closeRepo() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+                title = {
+                    Box {
+                        Column(Modifier.clickable { switcher = true }) {
+                            Text(repo.name.replace("__", "/"), maxLines = 1, style = MaterialTheme.typography.titleMedium)
+                            Text("▾ switch repo · ${vm.status?.branch ?: ""}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        DropdownMenu(expanded = switcher, onDismissRequest = { switcher = false }) {
+                            vm.local.forEach { f ->
+                                DropdownMenuItem(
+                                    text = { Text(f.name.replace("__", "/")) },
+                                    onClick = { switcher = false; if (f != repo) vm.open(f) }
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                listOf("Files" to "📁", "Git" to "🌿", "Terminal" to "⌨️", "Build" to "🛠️").forEachIndexed { i, (label, emoji) ->
+                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(emoji) }, label = { Text(label) })
+                }
+            }
+        }
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                0 -> FilesTab(vm)
+                1 -> GitTab(vm)
+                2 -> TerminalTab(vm)
+                else -> BuildTab(vm)
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Files
+
+@Composable
+fun FilesTab(vm: AppViewModel) {
+    var newDlg by remember { mutableStateOf<Boolean?>(null) } // false = file, true = folder
+    var renaming by remember { mutableStateOf<File?>(null) }
+    var deleting by remember { mutableStateOf<File?>(null) }
+    var menuFor by remember { mutableStateOf<File?>(null) }
+    var exporting by remember { mutableStateOf<File?>(null) }
+
+    val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.importUris(uris)
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val f = exporting
+        if (uri != null && f != null) vm.exportTo(f, uri)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Text(vm.relPath(), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, label = { Text("⬆ Upload") })
+            AssistChip(onClick = { newDlg = false }, label = { Text("＋ File") })
+            AssistChip(onClick = { newDlg = true }, label = { Text("＋ Folder") })
+            AssistChip(onClick = { vm.refreshFiles(); vm.refreshStatus() }, label = { Text("⟳ Refresh") })
+            if (!vm.atRoot()) AssistChip(onClick = { vm.up() }, label = { Text("↑ Up") })
+        }
+        if (vm.entries.isEmpty()) Text("Empty folder", Modifier.padding(24.dp))
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(vm.entries, key = { it.path }) { f ->
+                ListItem(
+                    leadingContent = { Text(if (f.isDirectory) "📁" else "📄", fontSize = 20.sp) },
+                    headlineContent = { Text(f.name, maxLines = 1) },
+                    supportingContent = { if (f.isFile) Text(FileOps.humanSize(f.length())) },
+                    trailingContent = {
+                        Box {
+                            IconButton(onClick = { menuFor = f }) { Icon(Icons.Default.MoreVert, "Actions") }
+                            DropdownMenu(expanded = menuFor == f, onDismissRequest = { menuFor = null }) {
+                                DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = f })
+                                DropdownMenuItem(
+                                    text = { Text(if (f.isDirectory) "Export as ZIP" else "Download / export") },
+                                    onClick = {
+                                        menuFor = null; exporting = f
+                                        save.launch(if (f.isDirectory) f.name + ".zip" else f.name)
+                                    }
+                                )
+                                if (f.isFile && f.name.endsWith(".zip", ignoreCase = true))
+                                    DropdownMenuItem(text = { Text("Extract here") }, onClick = { menuFor = null; vm.extract(f) })
+                                if (f.isDirectory)
+                                    DropdownMenuItem(text = { Text("Zip folder") }, onClick = { menuFor = null; vm.zipFolder(f) })
+                                DropdownMenuItem(text = { Text("Delete") }, onClick = { menuFor = null; deleting = f })
+                            }
+                        }
+                    },
+                    modifier = Modifier.clickable { if (f.isDirectory) vm.enter(f) else vm.openFile(f) }
+                )
+            }
+        }
+    }
+
+    newDlg?.let { folder ->
+        TextPrompt(if (folder) "New folder" else "New file", "Name", confirm = "Create",
+            onDismiss = { newDlg = null }) { newDlg = null; vm.createEntry(it, folder) }
+    }
+    renaming?.let { f ->
+        TextPrompt("Rename", "New name", initial = f.name, confirm = "Rename",
+            onDismiss = { renaming = null }) { renaming = null; vm.rename(f, it) }
+    }
+    deleting?.let { f ->
+        ConfirmDialog("Delete ${f.name}?", if (f.isDirectory) "The folder and everything in it will be removed." else "This cannot be undone.",
+            onDismiss = { deleting = null }) { deleting = null; vm.delete(f) }
+    }
+}
+
+// ------------------------------------------------------------------ Git
+
+@Composable
+fun GitTab(vm: AppViewModel) {
+    var msg by rememberSaveable { mutableStateOf("") }
+    var branchMenu by remember { mutableStateOf(false) }
+    var newBranch by remember { mutableStateOf(false) }
+    val st = vm.status
+    val dirty = st?.changes?.isNotEmpty() == true
+
+    LazyColumn(
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            AssistChip(onClick = { vm.loadBranches(); branchMenu = true }, label = { Text("⎇ ${st?.branch ?: "…"} ▾") })
+                            DropdownMenu(expanded = branchMenu, onDismissRequest = { branchMenu = false }) {
+                                vm.branches.forEach { b ->
+                                    DropdownMenuItem(text = { Text(b) }, onClick = { branchMenu = false; vm.switchBranch(b) })
+                                }
+                                DropdownMenuItem(text = { Text("＋ New branch…") }, onClick = { branchMenu = false; newBranch = true })
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text("↑${st?.ahead ?: 0}  ↓${st?.behind ?: 0}", fontFamily = FontFamily.Monospace)
+                    }
+                    Text(st?.remote?.ifBlank { "No remote 'origin'" } ?: "", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+            }
+        }
+        item {
+            OutlinedTextField(
+                value = msg, onValueChange = { msg = it }, label = { Text("Commit message") },
+                modifier = Modifier.fillMaxWidth(), minLines = 1, maxLines = 4
+            )
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.commit(msg.ifBlank { "Update from CodeBox" }); msg = "" }, enabled = dirty, modifier = Modifier.weight(1f)) { Text("Commit") }
+                Button(onClick = { vm.sync(msg); msg = "" }, modifier = Modifier.weight(1f)) { Text("Sync") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.pull() }, modifier = Modifier.weight(1f)) { Text("Pull") }
+                OutlinedButton(onClick = { vm.push() }, modifier = Modifier.weight(1f)) { Text("Push") }
+                OutlinedButton(onClick = { vm.fetch() }, modifier = Modifier.weight(1f)) { Text("Fetch") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.showLog() }, modifier = Modifier.weight(1f)) { Text("Log") }
+                OutlinedButton(onClick = { vm.showDiff() }, modifier = Modifier.weight(1f)) { Text("Diff") }
+                OutlinedButton(onClick = { vm.refreshStatus() }, modifier = Modifier.weight(1f)) { Text("Status") }
+            }
+        }
+        item {
+            Text(
+                if (st == null) "Reading status…" else if (!dirty) "Working tree clean" else "Changes (${st.changes.size})",
+                style = MaterialTheme.typography.titleSmall
+            )
+        }
+        items(st?.changes.orEmpty(), key = { it.code + it.path }) { c ->
+            Row {
+                Text(c.code, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Spacer(Modifier.width(10.dp))
+                Text(c.path, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            }
+        }
+    }
+
+    if (newBranch) TextPrompt("New branch", "Branch name", confirm = "Create & switch",
+        onDismiss = { newBranch = false }) { newBranch = false; vm.switchBranch(it, create = true) }
+    vm.gitOutput?.let { OutputDialog("Output", it) { vm.gitOutput = null } }
+}
+
+// ------------------------------------------------------------------ Terminal
+
+@Composable
+fun TerminalTab(vm: AppViewModel) {
+    var input by rememberSaveable { mutableStateOf("") }
+    var hIdx by remember { mutableIntStateOf(-1) }
+    val list = rememberLazyListState()
+    LaunchedEffect(vm.term.size) { if (vm.term.isNotEmpty()) list.scrollToItem(vm.term.size - 1) }
+
+    fun submit() {
+        val l = input
+        input = ""; hIdx = -1
+        vm.runCommand(l)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        SelectionContainer(Modifier.weight(1f)) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
+                contentPadding = PaddingValues(10.dp)
+            ) {
+                items(vm.term.size) { i ->
+                    val t = vm.term[i]
+                    Text(
+                        t.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
+                        color = when (t.kind) {
+                            0 -> MaterialTheme.colorScheme.primary
+                            2 -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
+            }
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("|", "/", "-", "~", "*", ">", "&&", "\"", "'", "git status").forEach { k ->
+                AssistChip(onClick = { input += if (k == "git status") "git status" else k }, label = { Text(k, fontFamily = FontFamily.Monospace) })
+            }
+            AssistChip(onClick = {
+                if (vm.history.isNotEmpty()) {
+                    hIdx = if (hIdx < 0) vm.history.size - 1 else maxOf(0, hIdx - 1)
+                    input = vm.history[hIdx]
+                }
+            }, label = { Text("↑ history") })
+        }
+        Text(vm.prompt, Modifier.padding(horizontal = 12.dp), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input, onValueChange = { input = it },
+                modifier = Modifier.weight(1f), singleLine = true, enabled = !vm.termBusy,
+                placeholder = { Text(if (vm.termBusy) "running…" else "command") },
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Send
+                ),
+                keyboardActions = KeyboardActions(onSend = { submit() })
+            )
+            IconButton(onClick = { submit() }, enabled = !vm.termBusy) { Icon(Icons.AutoMirrored.Filled.Send, "Run") }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Build
+
+@Composable
+fun BuildTab(vm: AppViewModel) {
+    var showFull by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.current) { if (vm.runs.isEmpty()) vm.loadRuns() }
+    val bv = vm.buildView
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("GitHub Actions runs", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            IconButton(onClick = { vm.loadRuns() }) { Icon(Icons.Default.Refresh, "Refresh") }
+        }
+        if (vm.runs.isEmpty()) Text("No runs loaded. Push a commit to trigger the workflow, then refresh.", Modifier.padding(16.dp))
+        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(vm.runs, key = { it.id }) { r ->
+                val icon = when {
+                    r.status != "completed" -> "⏳"
+                    r.conclusion == "success" -> "✅"
+                    else -> "❌"
+                }
+                FilterChip(selected = bv?.runId == r.id, onClick = { vm.loadBuild(r) }, label = { Text("$icon ${r.sha} ${r.branch}") })
+            }
+        }
+        if (bv != null) {
+            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !showFull, onClick = { showFull = false }, label = { Text("Errors (${bv.errors.size})") })
+                FilterChip(selected = showFull, onClick = { showFull = true }, label = { Text("Full log") })
+            }
+            val lines = if (showFull) bv.full else bv.errors
+            if (lines.isEmpty()) Text("No errors found in this run's log.", Modifier.padding(16.dp))
+            SelectionContainer(Modifier.weight(1f)) {
+                LazyColumn(
+                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
+                    contentPadding = PaddingValues(10.dp)
+                ) {
+                    items(lines.size) { i ->
+                        Text(
+                            lines[i], fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp,
+                            color = if (!showFull || lines[i].startsWith("e: ") || lines[i].contains("error", ignoreCase = true))
+                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
