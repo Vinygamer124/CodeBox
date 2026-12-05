@@ -80,13 +80,22 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
                     if (i >= n) throw IllegalArgumentException("unterminated \"")
                     i++
                 }
+                c == '\\' && i + 1 < n && (line[i + 1] == '\n' || line[i + 1] == '\r') -> i += 2
                 c == '\\' && i + 1 < n -> { has = true; sb.append(line[i + 1]); i += 2 }
                 c == '$' -> { has = true; i = variable(line, i, sb) }
                 c == '~' && !has && (i + 1 >= n || line[i + 1] == '/' || line[i + 1].isWhitespace()) -> {
                     has = true; sb.append(home.path); i++
                 }
+                c == '\r' -> { flush(); i++ }
+                c == '\n' -> {
+                    // A pasted multi-line script: each line is its own command (like ';'), except after && || |
+                    flush()
+                    val last = out.lastOrNull()?.takeIf { it.op }?.s
+                    if (last != "&&" && last != "||" && last != "|") out.add(Tok(";", true))
+                    i++
+                }
                 c.isWhitespace() -> { flush(); i++ }
-                c == '#' && !has -> i = n
+                c == '#' && !has -> { while (i < n && line[i] != '\n') i++ }
                 c == '|' || c == '&' || c == ';' || c == '>' -> {
                     flush()
                     val two = if (i + 1 < n) line.substring(i, i + 2) else ""
@@ -100,7 +109,7 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
                 }
                 else -> {
                     has = true
-                    if (c == '*' || c == '?') glob = true
+                    if (c == '*' || c == '?' || c == '[') glob = true
                     sb.append(c); i++
                 }
             }
@@ -111,12 +120,24 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
 
     private fun globRegex(g: String, ignoreCase: Boolean): Regex {
         val sb = StringBuilder()
-        for (c in g) {
-            when (c) {
-                '*' -> sb.append(".*")
-                '?' -> sb.append('.')
+        var i = 0
+        while (i < g.length) {
+            val c = g[i]
+            val close = if (c == '[') g.indexOf(']', i + 2) else -1
+            when {
+                c == '*' -> sb.append(".*")
+                c == '?' -> sb.append('.')
+                close > 0 -> {   // [abc], [a-z], [!.] / [^.]
+                    var body = g.substring(i + 1, close)
+                    val neg = body.startsWith("!") || body.startsWith("^")
+                    if (neg) body = body.substring(1)
+                    body = body.replace("\\", "\\\\").replace("[", "\\[").replace("^", "\\^").replace("&", "\\&")
+                    sb.append(if (neg) "[^" else "[").append(body).append(']')
+                    i = close
+                }
                 else -> sb.append(Regex.escape(c.toString()))
             }
+            i++
         }
         return Regex(sb.toString(), if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet())
     }
@@ -696,22 +717,24 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
         val args = a.drop(1)
         var dest = cwd
         var list = false
+        var strip = false
         var file: String? = null
         var i = 0
         while (i < args.size) {
             when {
                 args[i] == "-d" -> { i++; dest = resolve(args.getOrNull(i).orEmpty()) }
                 args[i] == "-l" -> list = true
+                args[i] == "-s" || args[i] == "--strip" -> strip = true
                 args[i].startsWith("-") -> {}
                 else -> if (file == null) file = args[i]
             }
             i++
         }
-        val f = resolve(file ?: return fail("usage: unzip [-l] [-d dir] file.zip", 2))
+        val f = resolve(file ?: return fail("usage: unzip [-l] [-s] [-d dir] file.zip", 2))
         if (!f.isFile) return fail("unzip: ${file}: No such file")
         if (list) return CmdResult(FileOps.listZip(f).joinToString("\n") + "\n")
         val out = StringBuilder()
-        val n = FileOps.unzip(f, dest) { out.append("  inflating: $it\n") }
+        val n = FileOps.unzip(f, dest, strip) { out.append("  inflating: $it\n") }
         out.append("$n file(s) extracted to ${dest.path}\n")
         return CmdResult(out.toString())
     }
@@ -737,7 +760,7 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
 Syntax: quotes, variables, ~, globs (* ?), pipes |, && || ;, redirects > >>
 Built-in: cd pwd ls [-la] cat echo mkdir [-p] touch rm [-rf] cp [-r] mv
           head tail wc grep [-rinvlcF] find [-name -iname -type -maxdepth]
-          sed (s/a/b/g, Np, N,Mp, /re/d; -n -i) zip [-r] unzip [-l -d]
+          sed (s/a/b/g, Np, N,Mp, /re/d; -n -i) zip [-r] unzip [-l -s -d]
           export env whoami clear help
 Git:      git status|add|commit -m|log|diff|pull|push|fetch|clone|checkout [-b]|branch|merge|remote|rm|restore|init|config
 Anything else is passed to the device's own tools (tar, sort, tr, cut, date ...).

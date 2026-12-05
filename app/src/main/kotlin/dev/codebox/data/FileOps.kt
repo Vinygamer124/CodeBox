@@ -26,13 +26,22 @@ object FileOps {
     }
 
     /** Extracts [zip] into [dest]; blocks entries that would escape [dest] (zip-slip). Returns file count. */
-    fun unzip(zip: File, dest: File, onEntry: (String) -> Unit = {}): Int {
+    fun unzip(zip: File, dest: File, strip: Boolean = false, onEntry: (String) -> Unit = {}): Int {
         dest.mkdirs()
         val base = dest.canonicalFile
         var count = 0
         ZipFile(zip).use { z ->
+            // strip: if every entry sits inside ONE top-level folder (GitHub "Repo-main.zip"), drop that folder.
+            var prefix = ""
+            if (strip) {
+                val names = z.entries().asSequence().map { it.name }.toList()
+                val tops = names.map { it.substringBefore('/') }.toSet()
+                if (tops.size == 1 && names.all { it.contains('/') }) prefix = tops.first() + "/"
+            }
             for (e in z.entries().asSequence()) {
-                val out = File(base, e.name).canonicalFile
+                val rel = if (prefix.isNotEmpty()) e.name.removePrefix(prefix) else e.name
+                if (rel.isEmpty()) continue
+                val out = File(base, rel).canonicalFile
                 if (out != base && !out.path.startsWith(base.path + File.separator)) throw IOException("Blocked unsafe path: ${e.name}")
                 if (e.isDirectory) {
                     out.mkdirs()
@@ -40,7 +49,7 @@ object FileOps {
                     out.parentFile?.mkdirs()
                     z.getInputStream(e).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
                     count++
-                    onEntry(e.name)
+                    onEntry(rel)
                 }
             }
         }
