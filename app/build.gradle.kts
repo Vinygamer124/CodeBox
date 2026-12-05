@@ -28,6 +28,8 @@ android {
     buildFeatures { compose = true }
 
     packaging {
+        // Extract native libs to disk so libbusybox.so can be executed from nativeLibraryDir.
+        jniLibs { useLegacyPackaging = true }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",

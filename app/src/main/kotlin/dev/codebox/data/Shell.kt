@@ -18,7 +18,7 @@ private class Seg(val cmds: List<List<Tok>>, val next: String)
  * Common commands are implemented natively (Android has no GNU userland);
  * unknown commands fall back to the device's /system/bin tools.
  */
-class Shell(private val git: GitOps, homeDir: File, start: File) {
+class Shell(private val git: GitOps, homeDir: File, start: File, private val busybox: File? = null) {
     val home: File = homeDir.canonicalFile
     var cwd: File = start.canonicalFile
     private val env = mutableMapOf("HOME" to home.path, "USER" to "codebox", "SHELL" to "codebox-sh")
@@ -254,16 +254,47 @@ class Shell(private val git: GitOps, homeDir: File, start: File) {
             "true" -> CmdResult()
             "false" -> CmdResult(code = 1)
             "help" -> CmdResult(HELP)
-            "bash", "sh" -> external(listOf("/system/bin/sh") + a.drop(1), stdin)
-            else -> external(a, stdin)
+            "bash", "sh" ->
+                if (busybox != null) external(listOf(busybox.path, "sh") + a.drop(1), stdin)
+                else external(listOf("/system/bin/sh") + a.drop(1), stdin)
+            else ->
+                if (busybox != null && a[0] in applets) external(listOf(busybox.path, a[0]) + a.drop(1), stdin)
+                else external(a, stdin)
         }
     } catch (e: Exception) {
         CmdResult(err = "${a[0]}: ${e.message ?: e.toString()}\n", code = 1)
     }
 
+    // ---------- BusyBox (optional, bundled as libbusybox.so) ----------
+
+    /** Applet names reported by `busybox --list` (empty when BusyBox is not bundled). */
+    private val applets: Set<String> by lazy {
+        val bb = busybox ?: return@lazy emptySet<String>()
+        try {
+            val p = ProcessBuilder(bb.path, "--list").redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor(5, TimeUnit.SECONDS)
+            out.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        } catch (e: Exception) { emptySet() }
+    }
+
+    /** Symlinks applet -> libbusybox.so so that `sh -c 'sort | tr'` finds the applets through PATH. */
+    private val binDir: File? by lazy {
+        val bb = busybox ?: return@lazy null
+        try {
+            val dir = File(home.parentFile ?: home, "bb-bin").apply { mkdirs() }
+            for (name in applets) {
+                val link = File(dir, name)
+                if (!link.exists()) java.nio.file.Files.createSymbolicLink(link.toPath(), bb.toPath())
+            }
+            dir
+        } catch (e: Exception) { null }
+    }
+
     private fun external(a: List<String>, stdin: String?): CmdResult {
         val pb = ProcessBuilder(a).directory(cwd).redirectErrorStream(true)
         pb.environment()["HOME"] = home.path
+        binDir?.let { pb.environment()["PATH"] = it.path + ":" + (System.getenv("PATH") ?: "/system/bin") }
         val p = try { pb.start() } catch (e: IOException) {
             return CmdResult(err = "${a[0]}: command not found\n", code = 127)
         }

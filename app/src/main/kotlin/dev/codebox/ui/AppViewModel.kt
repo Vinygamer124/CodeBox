@@ -36,6 +36,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val store = Store(app)
     val git = GitOps(store)
     val root: File = File(app.filesDir, "repos").apply { mkdirs() }.canonicalFile
+    // BusyBox ships as jniLibs/arm64-v8a/libbusybox.so (extracted to nativeLibraryDir, the only place Android lets apps exec from).
+    private val busybox: File? = File(app.applicationInfo.nativeLibraryDir, "libbusybox.so").takeIf { it.exists() && it.canExecute() }
 
     var screen by mutableStateOf(if (store.token != null) Screen.HOME else Screen.LOGIN)
     var busy by mutableStateOf<String?>(null)
@@ -152,7 +154,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         current = d
         dir = d
         store.lastRepo = d.name
-        val sh = Shell(git, root, d)
+        val sh = Shell(git, root, d, busybox)
         shell = sh
         term.clear()
         term.add(TermLine("CodeBox shell — type 'help' for commands.", 1))
