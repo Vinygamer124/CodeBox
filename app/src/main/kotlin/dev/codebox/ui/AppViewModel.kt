@@ -156,7 +156,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setTermuxMode(on: Boolean) {
+    fun switchTermux(on: Boolean) {
         if (on) {
             val why = TermuxBridge.problem(ctx, current ?: root)
             if (why != null) {

@@ -385,8 +385,8 @@ fun TerminalTab(vm: AppViewModel) {
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(selected = !vm.termuxMode, onClick = { vm.setTermuxMode(false) }, label = { Text("CodeBox shell") })
-            FilterChip(selected = vm.termuxMode, onClick = { vm.setTermuxMode(true) }, label = { Text("Termux") })
+            FilterChip(selected = !vm.termuxMode, onClick = { vm.switchTermux(false) }, label = { Text("CodeBox shell") })
+            FilterChip(selected = vm.termuxMode, onClick = { vm.switchTermux(true) }, label = { Text("Termux") })
             AssistChip(onClick = { vm.termuxDialog = true }, label = { Text("⚙ Termux setup") })
         }
         SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
