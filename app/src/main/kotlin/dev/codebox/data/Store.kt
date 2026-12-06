@@ -78,4 +78,9 @@ class Store(ctx: Context) {
     var termuxMode: Boolean
         get() = sp.getBoolean("termuxMode", false)
         set(v) { sp.edit().putBoolean("termuxMode", v).apply() }
+
+    /** true from app start until the first screen has been up for a few seconds - detects a crash loop. */
+    var launching: Boolean
+        get() = sp.getBoolean("launching", false)
+        set(v) { sp.edit().putBoolean("launching", v).commit() } // commit(): must hit the disk before a crash
 }
