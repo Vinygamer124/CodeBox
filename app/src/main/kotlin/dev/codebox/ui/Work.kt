@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package dev.codebox.ui
 
@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,6 +45,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -83,7 +86,13 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
     val imeOpen = WindowInsets.isImeVisible
     val repo = vm.current ?: return
 
-    BackHandler { if (tab == 0 && !vm.atRoot()) vm.up() else vm.closeRepo() }
+    BackHandler {
+        when {
+            tab == 0 && vm.selecting -> vm.clearSelection()
+            tab == 0 && !vm.atRoot() -> vm.up()
+            else -> vm.closeRepo()
+        }
+    }
 
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -142,9 +151,12 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
 fun FilesTab(vm: AppViewModel) {
     var newDlg by remember { mutableStateOf<Boolean?>(null) } // false = file, true = folder
     var renaming by remember { mutableStateOf<File?>(null) }
-    var deleting by remember { mutableStateOf<File?>(null) }
+    var deleting by remember { mutableStateOf<List<File>?>(null) }
     var menuFor by remember { mutableStateOf<File?>(null) }
     var exporting by remember { mutableStateOf<File?>(null) }
+    val selecting = vm.selecting
+    val sel = vm.selected
+    val repoName = vm.current?.name?.replace("__", "/").orEmpty()
 
     val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.importUris(uris)
@@ -155,29 +167,72 @@ fun FilesTab(vm: AppViewModel) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text(vm.relPath(), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, label = { Text("⬆ Upload") })
-            AssistChip(onClick = { newDlg = false }, label = { Text("＋ File") })
-            AssistChip(onClick = { newDlg = true }, label = { Text("＋ Folder") })
-            AssistChip(onClick = { vm.refreshFiles(); vm.refreshStatus() }, label = { Text("⟳ Refresh") })
-            if (!vm.atRoot()) AssistChip(onClick = { vm.up() }, label = { Text("↑ Up") })
+        if (selecting) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${sel.size} selected", fontWeight = FontWeight.Bold)
+                AssistChip(onClick = { vm.selectAll() }, label = { Text("Select all") })
+                AssistChip(onClick = { vm.copySelected(false) }, label = { Text("Copy") })
+                AssistChip(onClick = { vm.copySelected(true) }, label = { Text("Move") })
+                AssistChip(onClick = { deleting = vm.selectedFiles() }, label = { Text("Delete") })
+                AssistChip(onClick = { vm.clearSelection() }, label = { Text("✕ Cancel") })
+            }
+        } else {
+            // Breadcrumb always starts with the repository itself, so the project root is never confused with a sub-folder.
+            Text(
+                repoName + vm.relPath().let { if (it == "/") "" else it } + "/",
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2
+            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, label = { Text("⬆ Upload") })
+                AssistChip(onClick = { newDlg = false }, label = { Text("＋ File") })
+                AssistChip(onClick = { newDlg = true }, label = { Text("＋ Folder") })
+                AssistChip(onClick = { vm.refreshFiles(); vm.refreshStatus() }, label = { Text("⟳ Refresh") })
+                if (!vm.atRoot()) AssistChip(onClick = { vm.up() }, label = { Text("↑ Up") })
+            }
+        }
+        vm.clip?.let { c ->
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("📋 ${c.files.size} item(s) to ${if (c.move) "move" else "copy"}", fontSize = 13.sp)
+                AssistChip(onClick = { vm.paste() }, label = { Text(if (c.move) "Move here" else "Paste here") })
+                AssistChip(onClick = { vm.clearClip() }, label = { Text("Clear") })
+            }
         }
         if (vm.entries.isEmpty()) Text("Empty folder", Modifier.padding(24.dp))
         LazyColumn(Modifier.fillMaxSize()) {
             items(vm.entries, key = { it.path }) { f ->
+                val isSel = f.path in sel
+                val nested = f.isDirectory && vm.isNestedRepo(f)
                 ListItem(
-                    leadingContent = { Text(if (f.isDirectory) "📁" else "📄", fontSize = 20.sp) },
+                    colors = ListItemDefaults.colors(
+                        containerColor = if (isSel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+                    ),
+                    leadingContent = {
+                        if (selecting) Checkbox(checked = isSel, onCheckedChange = { vm.toggleSelect(f) })
+                        else Text(if (f.isDirectory) "📁" else "📄", fontSize = 20.sp)
+                    },
                     headlineContent = { Text(f.name, maxLines = 1) },
-                    supportingContent = { if (f.isFile) Text(FileOps.humanSize(f.length())) },
+                    supportingContent = {
+                        if (f.isFile) Text(FileOps.humanSize(f.length()))
+                        else if (nested) Text("⚠ separate Git repository inside this project", maxLines = 1)
+                    },
                     trailingContent = {
-                        Box {
+                        if (!selecting) Box {
                             IconButton(onClick = { menuFor = f }) { Icon(Icons.Default.MoreVert, "Actions") }
                             DropdownMenu(expanded = menuFor == f, onDismissRequest = { menuFor = null }) {
+                                DropdownMenuItem(text = { Text("Select") }, onClick = { menuFor = null; vm.startSelect(f) })
+                                DropdownMenuItem(text = { Text("Copy") }, onClick = { menuFor = null; vm.clipOne(f, false) })
+                                DropdownMenuItem(text = { Text("Move") }, onClick = { menuFor = null; vm.clipOne(f, true) })
                                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = f })
+                                if (f.isFile) DropdownMenuItem(text = { Text("Edit") }, onClick = { menuFor = null; vm.openFile(f) })
                                 DropdownMenuItem(
                                     text = { Text(if (f.isDirectory) "Export as ZIP" else "Download / export") },
                                     onClick = {
@@ -189,11 +244,25 @@ fun FilesTab(vm: AppViewModel) {
                                     DropdownMenuItem(text = { Text("Extract here") }, onClick = { menuFor = null; vm.extract(f) })
                                 if (f.isDirectory)
                                     DropdownMenuItem(text = { Text("Zip folder") }, onClick = { menuFor = null; vm.zipFolder(f) })
-                                DropdownMenuItem(text = { Text("Delete") }, onClick = { menuFor = null; deleting = f })
+                                if (nested)
+                                    DropdownMenuItem(
+                                        text = { Text("Move out as its own repository") },
+                                        onClick = { menuFor = null; vm.promoteNested(f) }
+                                    )
+                                DropdownMenuItem(text = { Text("Delete") }, onClick = { menuFor = null; deleting = listOf(f) })
                             }
                         }
                     },
-                    modifier = Modifier.clickable { if (f.isDirectory) vm.enter(f) else vm.openFile(f) }
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            when {
+                                selecting -> vm.toggleSelect(f)
+                                f.isDirectory -> vm.enter(f)
+                                else -> vm.openFile(f)
+                            }
+                        },
+                        onLongClick = { if (selecting) vm.toggleSelect(f) else vm.startSelect(f) }
+                    )
                 )
             }
         }
@@ -207,9 +276,11 @@ fun FilesTab(vm: AppViewModel) {
         TextPrompt("Rename", "New name", initial = f.name, confirm = "Rename",
             onDismiss = { renaming = null }) { renaming = null; vm.rename(f, it) }
     }
-    deleting?.let { f ->
-        ConfirmDialog("Delete ${f.name}?", if (f.isDirectory) "The folder and everything in it will be removed." else "This cannot be undone.",
-            onDismiss = { deleting = null }) { deleting = null; vm.delete(f) }
+    deleting?.let { list ->
+        val title = if (list.size == 1) "Delete ${list[0].name}?" else "Delete ${list.size} items?"
+        val hasDir = list.any { it.isDirectory }
+        ConfirmDialog(title, if (hasDir) "Folders and everything in them will be removed. This cannot be undone." else "This cannot be undone.",
+            onDismiss = { deleting = null }) { deleting = null; vm.deleteFiles(list) }
     }
 }
 
@@ -227,6 +298,15 @@ fun GitTab(vm: AppViewModel) {
         Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (vm.gitMissing) item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("⚠ This folder has no .git data (it was probably removed with rm).", style = MaterialTheme.typography.titleSmall)
+                    Text("Run git init to start a new repository here, or go back to Home and delete this folder.", style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { vm.initRepo() }) { Text("git init") }
+                }
+            }
+        }
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -300,22 +380,32 @@ fun TerminalTab(vm: AppViewModel) {
     val list = rememberLazyListState()
     LaunchedEffect(vm.term.size) { if (vm.term.isNotEmpty()) list.scrollToItem(vm.term.size - 1) }
 
-    SelectionContainer(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = list,
-            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
-            contentPadding = PaddingValues(10.dp)
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
         ) {
-            items(vm.term.size) { i ->
-                val t = vm.term[i]
-                Text(
-                    t.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
-                    color = when (t.kind) {
-                        0 -> MaterialTheme.colorScheme.primary
-                        2 -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
-                )
+            FilterChip(selected = !vm.termuxMode, onClick = { vm.setTermuxMode(false) }, label = { Text("CodeBox shell") })
+            FilterChip(selected = vm.termuxMode, onClick = { vm.setTermuxMode(true) }, label = { Text("Termux") })
+            AssistChip(onClick = { vm.termuxDialog = true }, label = { Text("⚙ Termux setup") })
+        }
+        SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
+                contentPadding = PaddingValues(10.dp)
+            ) {
+                items(vm.term.size) { i ->
+                    val t = vm.term[i]
+                    Text(
+                        t.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
+                        color = when (t.kind) {
+                            0 -> MaterialTheme.colorScheme.primary
+                            2 -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
             }
         }
     }
@@ -337,7 +427,7 @@ fun TerminalInputBar(vm: AppViewModel, input: String, onInput: (String) -> Unit)
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("|", "/", "-", "~", "*", ">", "&&", "\"", "'", "git status").forEach { k ->
+            listOf("|", "/", "-", "~", "*", ">", "&&", "\"", "'", "git status", "ls -la", "pkg install ").forEach { k ->
                 AssistChip(onClick = { onInput(input + k) }, label = { Text(k, fontFamily = FontFamily.Monospace) })
             }
             AssistChip(onClick = {

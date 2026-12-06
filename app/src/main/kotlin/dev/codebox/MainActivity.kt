@@ -16,6 +16,8 @@ import dev.codebox.ui.CodeBoxTheme
 import dev.codebox.ui.EditorScreen
 import dev.codebox.ui.HomeScreen
 import dev.codebox.ui.LoginScreen
+import dev.codebox.ui.StorageDialog
+import dev.codebox.ui.TermuxSetupDialog
 import dev.codebox.ui.Screen
 import dev.codebox.ui.WorkScreen
 
@@ -44,6 +46,8 @@ fun Root(vm: AppViewModel = viewModel()) {
         }
         val f = vm.editing
         if (vm.screen == Screen.WORK && f != null) EditorScreen(vm, f)
+        if (vm.termuxDialog) TermuxSetupDialog(vm)
+        if (vm.storageDialog) StorageDialog(vm)
         vm.busy?.let { BusyOverlay(it) }
     }
 }

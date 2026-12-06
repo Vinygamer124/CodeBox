@@ -107,6 +107,8 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Clone from URL") }, onClick = { menu = false; cloneDlg = true })
                             DropdownMenuItem(text = { Text("Git identity") }, onClick = { menu = false; identityDlg = true })
+                            DropdownMenuItem(text = { Text("Storage location") }, onClick = { menu = false; vm.storageDialog = true })
+                            DropdownMenuItem(text = { Text("Termux setup") }, onClick = { menu = false; vm.termuxDialog = true })
                             DropdownMenuItem(text = { Text("Sign out (${vm.userName})") }, onClick = { menu = false; vm.logout() })
                         }
                     }
@@ -127,6 +129,9 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                     items(vm.local, key = { it.name }) { f ->
                         ListItem(
                             headlineContent = { Text(pretty(f)) },
+                            supportingContent = {
+                                if (f.name in vm.noGit) Text("⚠ No .git data - open to run git init, or delete it here", maxLines = 2)
+                            },
                             trailingContent = { IconButton(onClick = { toDelete = f }) { Icon(Icons.Default.Delete, "Delete") } },
                             modifier = Modifier.clickable { vm.open(f) }
                         )
@@ -180,7 +185,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
         )
     }
     toDelete?.let { f ->
-        ConfirmDialog("Remove ${pretty(f)}?", "Deletes the local copy from this device. Unpushed commits will be lost.",
+        ConfirmDialog("Remove ${pretty(f)}?", "Deletes the folder and its Git data from this device. Unpushed commits will be lost.",
             onDismiss = { toDelete = null }) { vm.deleteLocal(f); toDelete = null }
     }
 }

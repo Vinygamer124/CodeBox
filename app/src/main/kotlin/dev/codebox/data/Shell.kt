@@ -2,6 +2,7 @@ package dev.codebox.data
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -18,15 +19,37 @@ private class Seg(val cmds: List<List<Tok>>, val next: String)
  * Common commands are implemented natively (Android has no GNU userland);
  * unknown commands fall back to the device's /system/bin tools.
  */
-class Shell(private val git: GitOps, homeDir: File, start: File, private val busybox: File? = null) {
+class Shell(
+    private val git: GitOps,
+    homeDir: File,
+    start: File,
+    private val busybox: File? = null,
+    /** Private app folder for the BusyBox applet symlinks (symlinks cannot live on shared storage). */
+    private val toolsDir: File? = null
+) {
     val home: File = homeDir.canonicalFile
     var cwd: File = start.canonicalFile
     private val env = mutableMapOf("HOME" to home.path, "USER" to "codebox", "SHELL" to "codebox-sh")
 
+    /** Link to the Termux app (null = not wired up). */
+    var termux: TermuxLink? = null
+    /** true = every line is executed by Termux's bash instead of the built-in shell. */
+    var useTermux = false
+    /** Called by the `edit <file>` command. */
+    var onEdit: ((File) -> Unit)? = null
+
     fun prompt(): String {
         val p = cwd.path
         val shown = if (p == home.path) "~" else if (p.startsWith(home.path + "/")) "~" + p.removePrefix(home.path) else p
-        return "$shown $"
+        return (if (useTermux) "[termux] " else "") + "$shown $"
+    }
+
+    /** If the folder we were in has been deleted (rm -rf, deleted from the Files tab, ...) step up to one that exists. */
+    private fun fixCwd() {
+        if (cwd.isDirectory) return
+        var c: File? = cwd.parentFile
+        while (c != null && !c.isDirectory) c = c.parentFile
+        cwd = if (c != null && FileOps.isInside(c, home)) c else if (home.isDirectory) home else (c ?: home)
     }
 
     // ---------- parsing ----------
@@ -163,6 +186,43 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
     // ---------- execution ----------
 
     fun run(rawLine: String): CmdResult {
+        fixCwd()
+        val r = if (useTermux) runInTermux(rawLine) else runBuiltin(rawLine)
+        val gone = !cwd.isDirectory
+        fixCwd()
+        return if (gone) CmdResult(r.out, r.err + "note: the folder you were in no longer exists - moved to ${cwd.path}\n", r.code) else r
+    }
+
+    private fun runInTermux(line: String): CmdResult {
+        val t0 = line.trim()
+        if (t0 == "help") return CmdResult(HELP)
+        if (t0 == "edit" || t0.startsWith("edit ")) {
+            val arg = t0.removePrefix("edit").trim().trim('"', '\'')
+            return dispatch(if (arg.isEmpty()) listOf("edit") else listOf("edit", arg), null)
+        }
+        val link = termux ?: return fail("Termux bridge is not available")
+        link.ready(cwd)?.let { return fail(it) }
+        // Run the line, then report the final directory so `cd` keeps working between commands.
+        val script = line + "\n__cb_ec=\$?\nprintf '\\n__CBPWD__%s' \"\$PWD\"\nexit \$__cb_ec\n"
+        val r = link.run(script, cwd, null)
+        val marker = "\n__CBPWD__"
+        val idx = r.out.lastIndexOf(marker)
+        if (idx < 0) return r
+        val d = File(r.out.substring(idx + marker.length).trim())
+        if (d.isDirectory) cwd = d.canonicalFile
+        return CmdResult(r.out.substring(0, idx), r.err, r.code)
+    }
+
+    private fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
+    /** A single command that the device does not have: try it in Termux. null = Termux is not usable. */
+    private fun viaTermux(a: List<String>, stdin: String?): CmdResult? {
+        val t = termux ?: return null
+        if (t.ready(cwd) != null) return null
+        return t.run(a.joinToString(" ") { q(it) }, cwd, stdin)
+    }
+
+    private fun runBuiltin(rawLine: String): CmdResult {
         val line = rawLine.replace("2>&1", "").replace("2>/dev/null", "")
         val toks = try { tokenize(line) } catch (e: IllegalArgumentException) {
             return CmdResult(err = "syntax error: ${e.message}\n", code = 2)
@@ -275,12 +335,29 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
             "true" -> CmdResult()
             "false" -> CmdResult(code = 1)
             "help" -> CmdResult(HELP)
+            "edit", "open" -> {
+                val f = resolve(a.getOrNull(1) ?: return fail("usage: edit <file>", 2))
+                if (f.isDirectory) fail("edit: ${a[1]}: Is a directory")
+                else {
+                    if (!f.exists()) { f.parentFile?.mkdirs(); f.createNewFile() }
+                    val cb = onEdit ?: return fail("edit: editor not available")
+                    cb(f)
+                    CmdResult("Opening ${f.name} in the editor…\n")
+                }
+            }
             "bash", "sh" ->
                 if (busybox != null) external(listOf(busybox.path, "sh") + a.drop(1), stdin)
                 else external(listOf("/system/bin/sh") + a.drop(1), stdin)
-            else ->
-                if (busybox != null && a[0] in applets) external(listOf(busybox.path, a[0]) + a.drop(1), stdin)
+            else -> {
+                val r = if (busybox != null && a[0] in applets) external(listOf(busybox.path, a[0]) + a.drop(1), stdin)
                 else external(a, stdin)
+                if (r.code != 127) r
+                else viaTermux(a, stdin) ?: CmdResult(
+                    err = "${a[0]}: command not found\n" +
+                        "tip: switch to Termux (Terminal tab > Termux) to use its full package set.\n",
+                    code = 127
+                )
+            }
         }
     } catch (e: Exception) {
         CmdResult(err = "${a[0]}: ${e.message ?: e.toString()}\n", code = 1)
@@ -303,7 +380,7 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
     private val binDir: File? by lazy {
         val bb = busybox ?: return@lazy null
         try {
-            val dir = File(home.parentFile ?: home, "bb-bin").apply { mkdirs() }
+            val dir = File(toolsDir ?: home.parentFile ?: home, "bb-bin").apply { mkdirs() }
             for (name in applets) {
                 val link = File(dir, name)
                 if (!link.exists()) java.nio.file.Files.createSymbolicLink(link.toPath(), bb.toPath())
@@ -407,16 +484,29 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
         val rec = 'r' in flags || 'R' in flags
         val force = 'f' in flags
         val err = StringBuilder()
+        val notes = StringBuilder()
         for (p in a.drop(1).filter { !it.startsWith("-") }) {
+            // Same safety net as GNU rm: `rm -rf .` / `rm -rf ..` would wipe the folder you are standing in.
+            if (p == "." || p == ".." || p.endsWith("/.") || p.endsWith("/..")) {
+                err.append("rm: refusing to remove '.' or '..' directory: skipping '$p'\n"); continue
+            }
             val f = resolve(p)
+            val exists = f.exists() || Files.isSymbolicLink(f.toPath())
+            val canon = f.canonicalPath
             when {
-                !f.exists() -> if (!force) err.append("rm: $p: No such file or directory\n")
-                f.isDirectory && !rec -> err.append("rm: $p: is a directory (use -r)\n")
-                f.canonicalPath == "/" || f.canonicalPath == home.path -> err.append("rm: refusing to remove '$p'\n")
-                else -> f.deleteRecursively()
+                !exists -> if (!force) err.append("rm: $p: No such file or directory\n")
+                f.isDirectory && !Files.isSymbolicLink(f.toPath()) && !rec -> err.append("rm: $p: is a directory (use -r)\n")
+                canon == "/" || canon == home.path || home.path.startsWith("$canon/") ->
+                    err.append("rm: refusing to remove '$p' (that is the folder holding all repositories)\n")
+                else -> {
+                    val failed = FileOps.deleteTree(f, busybox)
+                    if (failed.isNotEmpty()) err.append("rm: cannot remove '$p': ${failed.first()}\n")
+                    else if (f.name == ".git")
+                        notes.append("note: .git removed - this folder is no longer a Git repository. Run 'git init', or delete the folder from the Home screen.\n")
+                }
             }
         }
-        return CmdResult("", err.toString(), if (err.isEmpty()) 0 else 1)
+        return CmdResult("", err.toString() + notes.toString(), if (err.isEmpty()) 0 else 1)
     }
 
     private fun cp(a: List<String>): CmdResult {
@@ -429,6 +519,7 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
             if (!s.exists()) { err.append("cp: ${s.name}: No such file or directory\n"); continue }
             if (s.isDirectory && !rec) { err.append("cp: -r not specified; omitting directory '${s.name}'\n"); continue }
             val target = if (dst.isDirectory) File(dst, s.name) else dst
+            if (s.isDirectory && FileOps.isInside(target, s)) { err.append("cp: cannot copy '${s.name}' into itself\n"); continue }
             if (s.isDirectory) s.copyRecursively(target, true) else s.copyTo(target, true)
         }
         return CmdResult("", err.toString(), if (err.isEmpty()) 0 else 1)
@@ -442,8 +533,9 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
         for (s in p.dropLast(1).map { resolve(it) }) {
             if (!s.exists()) { err.append("mv: ${s.name}: No such file or directory\n"); continue }
             val target = if (dst.isDirectory) File(dst, s.name) else dst
+            if (s.isDirectory && FileOps.isInside(target, s)) { err.append("mv: cannot move '${s.name}' into itself\n"); continue }
             if (!s.renameTo(target)) {
-                if (s.isDirectory) { s.copyRecursively(target, true); s.deleteRecursively() }
+                if (s.isDirectory) { s.copyRecursively(target, true); FileOps.deleteTree(s, busybox) }
                 else { s.copyTo(target, true); s.delete() }
             }
         }
@@ -758,12 +850,14 @@ class Shell(private val git: GitOps, homeDir: File, start: File, private val bus
     companion object {
         const val HELP = """CodeBox shell — bash-like, runs fully on-device.
 Syntax: quotes, variables, ~, globs (* ?), pipes |, && || ;, redirects > >>
-Built-in: cd pwd ls [-la] cat echo mkdir [-p] touch rm [-rf] cp [-r] mv
+Built-in: cd pwd ls [-la] cat echo mkdir [-p] touch rm [-rf] cp [-r] mv edit <file>
           head tail wc grep [-rinvlcF] find [-name -iname -type -maxdepth]
           sed (s/a/b/g, Np, N,Mp, /re/d; -n -i) zip [-r] unzip [-l -s -d]
           export env whoami clear help
 Git:      git status|add|commit -m|log|diff|pull|push|fetch|clone|checkout [-b]|branch|merge|remote|rm|restore|init|config
-Anything else is passed to the device's own tools (tar, sort, tr, cut, date ...).
+Anything else: BusyBox applets and the device's own tools; if a command is still missing and Termux is
+connected, it runs in Termux automatically. Switch the Terminal tab to "Termux" to run EVERY line in
+Termux's bash (python, node, clang, ssh, pkg ...). Setup: Terminal tab > Termux setup.
 """
     }
 }

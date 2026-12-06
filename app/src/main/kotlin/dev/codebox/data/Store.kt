@@ -69,4 +69,13 @@ class Store(ctx: Context) {
     var lastRepo: String
         get() = sp.getString("lastRepo", "") ?: ""
         set(v) { sp.edit().putString("lastRepo", v).apply() }
+
+    /** true = repositories live in shared storage (/sdcard/CodeBox/repos) so Termux can see them. */
+    var shared: Boolean
+        get() = sp.getBoolean("shared", false)
+        set(v) { sp.edit().putBoolean("shared", v).apply() }
+
+    var termuxMode: Boolean
+        get() = sp.getBoolean("termuxMode", false)
+        set(v) { sp.edit().putBoolean("termuxMode", v).apply() }
 }

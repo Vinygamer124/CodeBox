@@ -46,6 +46,21 @@ class Progress(private val report: (String) -> Unit) : ProgressMonitor {
 
 class GitOps(private val store: Store) {
 
+    /** The folder that holds all cloned repositories (set by the view model). */
+    @Volatile var reposRoot: File? = null
+
+    /** "https://github.com/owner/repo.git" -> "owner__repo" (the folder name CodeBox uses for clones). */
+    fun dirNameFor(url: String): String {
+        val m = Regex("([^/:]+)/([^/]+?)(?:\\.git)?/?$").find(url.trim())
+        return if (m != null) "${m.groupValues[1]}__${m.groupValues[2]}" else "repo-${System.currentTimeMillis()}"
+    }
+
+    /** Drops JGit's cached repositories and pack-file handles so a repo folder can be deleted/moved cleanly. */
+    fun release() {
+        try { org.eclipse.jgit.lib.RepositoryCache.clear() } catch (e: Throwable) { }
+        try { org.eclipse.jgit.storage.file.WindowCacheConfig().install() } catch (e: Throwable) { }
+    }
+
     private val usage = "usage: git <status|add|commit|log|diff|pull|push|fetch|clone|checkout|branch|merge|remote|rm|restore|init|config>\n"
 
     // The token is only ever offered to github.com — never to arbitrary hosts.
@@ -269,9 +284,26 @@ class GitOps(private val store: Store) {
                 "clone" -> {
                     val url = a.firstOrNull { !it.startsWith("-") } ?: return CmdResult(err = "usage: git clone <url> [dir]\n", code = 1)
                     val rest = a.filter { !it.startsWith("-") }
-                    val name = rest.getOrNull(1) ?: url.trimEnd('/').substringAfterLast('/').removeSuffix(".git")
-                    clone(url, File(cwd, name), pm)
-                    CmdResult("Cloned into '$name'\n")
+                    val explicit = rest.getOrNull(1)
+                    val managed = reposRoot
+                    // Without an explicit folder the clone goes to the top level of the repositories folder
+                    // (as owner__repo) - never INSIDE the project you are currently in, which used to show up
+                    // as a nested copy in the Files tab.
+                    val target = when {
+                        explicit != null -> File(cwd, explicit)
+                        managed != null -> File(managed, dirNameFor(url))
+                        else -> File(cwd, url.trimEnd('/').substringAfterLast('/').removeSuffix(".git"))
+                    }
+                    if (target.exists()) return CmdResult(err = "fatal: destination path '${target.path}' already exists\n", code = 128)
+                    try {
+                        clone(url, target, pm)
+                    } catch (e: Exception) {
+                        FileOps.deleteTree(target)
+                        throw e
+                    }
+                    val nested = explicit != null && managed != null && target.parentFile?.canonicalPath != managed.canonicalPath
+                    CmdResult("Cloned into '${target.path}'\n" +
+                        if (nested) "warning: this clone sits inside another folder, so it shows up nested in the Files tab.\n" else "")
                 }
                 "config" -> {
                     val key = a.firstOrNull { !it.startsWith("-") }

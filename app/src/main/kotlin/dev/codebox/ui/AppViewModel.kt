@@ -1,7 +1,11 @@
 package dev.codebox.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -20,6 +24,8 @@ import dev.codebox.data.RemoteRepo
 import dev.codebox.data.RepoStatus
 import dev.codebox.data.Shell
 import dev.codebox.data.Store
+import dev.codebox.data.TermuxBridge
+import dev.codebox.data.TermuxLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -29,13 +35,16 @@ import java.io.File
 
 enum class Screen { LOGIN, HOME, WORK }
 data class TermLine(val text: String, val kind: Int) // 0 = command, 1 = output, 2 = error
+data class Clip(val files: List<File>, val move: Boolean)
 data class BuildView(val runId: Long, val title: String, val errors: List<String>, val full: List<String>)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx = app
     val store = Store(app)
     val git = GitOps(store)
-    val root: File = File(app.filesDir, "repos").apply { mkdirs() }.canonicalFile
+    private val privateRoot: File = File(app.filesDir, "repos").apply { mkdirs() }.canonicalFile
+    /** Folder that holds every cloned repository: app-private by default, /sdcard/CodeBox/repos when shared (needed for Termux). */
+    var root: File by mutableStateOf(pickRoot())
     // BusyBox ships as jniLibs/arm64-v8a/libbusybox.so (extracted to nativeLibraryDir, the only place Android lets apps exec from).
     private val busybox: File? = File(app.applicationInfo.nativeLibraryDir, "libbusybox.so").takeIf { it.exists() && it.canExecute() }
 
@@ -46,12 +55,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     var remote by mutableStateOf<List<RemoteRepo>>(emptyList())
     var local by mutableStateOf<List<File>>(emptyList())
+    /** Names of folders in [root] that have no .git directory (e.g. after `rm -rf .git`). */
+    var noGit by mutableStateOf<Set<String>>(emptySet())
     var current by mutableStateOf<File?>(null)
+    /** The open repository's .git directory is gone (Git tab offers `git init`). */
+    var gitMissing by mutableStateOf(false)
 
     // files
     var dir by mutableStateOf(root)
     var entries by mutableStateOf<List<File>>(emptyList())
     var editing by mutableStateOf<File?>(null)
+
+    // multi-select + clipboard (copy / move between folders and repositories)
+    var selecting by mutableStateOf(false)
+    var selected by mutableStateOf<Set<String>>(emptySet())
+    var clip by mutableStateOf<Clip?>(null)
+
+    // dialogs shared by several screens
+    var termuxDialog by mutableStateOf(false)
+    var storageDialog by mutableStateOf(false)
+    var termuxTest by mutableStateOf<String?>(null)
+    var termuxMode by mutableStateOf(store.termuxMode)
 
     // git
     var status by mutableStateOf<RepoStatus?>(null)
@@ -70,11 +94,90 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var buildView by mutableStateOf<BuildView?>(null)
 
     init {
+        git.reposRoot = root
+        if (store.shared && root == privateRoot) snack = "All-files access was revoked - using app storage again"
         scanLocal()
         if (store.token != null) {
             refreshRepos()
-            local.firstOrNull { it.name == store.lastRepo }?.let { open(it) }
+            local.firstOrNull { it.name == store.lastRepo && File(it, ".git").exists() }?.let { open(it) }
         }
+    }
+
+    // ---------- storage location ----------
+
+    fun sharedRoot(): File = File(Environment.getExternalStorageDirectory(), "CodeBox/repos")
+
+    fun sharedAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private fun pickRoot(): File {
+        if (store.shared && sharedAccess()) {
+            return try { sharedRoot().apply { mkdirs() }.canonicalFile } catch (e: Exception) { privateRoot }
+        }
+        return privateRoot
+    }
+
+    val isShared: Boolean get() = root != privateRoot
+
+    /** Moves every repository folder to shared storage (true) or back to app-private storage (false). */
+    fun moveRepos(toShared: Boolean) = bg("Moving repositories…") {
+        val target = if (toShared) {
+            if (!sharedAccess()) error("Grant all-files access first")
+            sharedRoot().apply { mkdirs() }.canonicalFile
+        } else privateRoot
+        if (target == root) { snack = "Repositories are already there"; return@bg }
+        git.release()
+        val old = root
+        val items = old.listFiles()?.filter { it.isDirectory }.orEmpty()
+        val errs = mutableListOf<String>()
+        var moved = 0
+        for (d in items) {
+            busy = "Moving ${d.name}…"
+            try { FileOps.moveInto(d, target, busybox = busybox); moved++ } catch (e: Exception) { errs.add("${d.name}: ${e.message}") }
+        }
+        store.shared = toShared
+        root = target
+        git.reposRoot = target
+        if (screen == Screen.WORK) screen = Screen.HOME
+        current = null; shell = null; editing = null; clearSelection()
+        scanLocal()
+        snack = if (errs.isEmpty()) "Moved $moved repositor${if (moved == 1) "y" else "ies"} to ${target.path}"
+        else "Moved $moved, ${errs.size} failed: ${errs.first()}"
+    }
+
+    // ---------- Termux ----------
+
+    // lazy: init{} above already opens the last repository, before this declaration would have run
+    private val termuxLink: TermuxLink by lazy {
+        object : TermuxLink {
+            override fun ready(cwd: File): String? = TermuxBridge.problem(ctx, cwd)
+            override fun run(script: String, cwd: File, stdin: String?): CmdResult = TermuxBridge.run(ctx, script, cwd, stdin)
+        }
+    }
+
+    fun setTermuxMode(on: Boolean) {
+        if (on) {
+            val why = TermuxBridge.problem(ctx, current ?: root)
+            if (why != null) {
+                snack = why
+                if (!TermuxBridge.installed(ctx) || !TermuxBridge.permitted(ctx)) termuxDialog = true else storageDialog = true
+                return
+            }
+        }
+        termuxMode = on
+        store.termuxMode = on
+        shell?.let { it.useTermux = on; prompt = it.prompt() }
+        if (on) term.add(TermLine("Termux mode: every line now runs in Termux's bash (python, node, clang, pkg …). cwd: ${shell?.cwd?.path}", 1))
+        else term.add(TermLine("CodeBox shell mode.", 1))
+    }
+
+    /** Runs a tiny command in Termux and shows what came back. */
+    fun testTermux() = bg("Testing Termux…") {
+        val why = TermuxBridge.problem(ctx, null)
+        if (why != null) { termuxTest = why; return@bg }
+        val r = TermuxBridge.run(ctx, "echo termux-ok; uname -m; (git --version || echo 'git missing: pkg install git') 2>&1 | head -1", null, null, 25)
+        termuxTest = (r.out + r.err).trim().ifEmpty { "(empty answer, exit ${r.code})" }
     }
 
     private fun bg(label: String? = null, block: suspend () -> Unit) {
@@ -119,8 +222,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- repositories ----------
 
+    /**
+     * Lists EVERY folder in the repositories folder - also the ones whose .git is gone. They used to be
+     * hidden, so a repo that lost its .git (e.g. after `rm -rf .* *`) could neither be opened, deleted
+     * nor cloned again ("Already on device") and only "clear app data" got rid of it.
+     */
     fun scanLocal() {
-        local = root.listFiles()?.filter { File(it, ".git").exists() }?.sortedBy { it.name.lowercase() }.orEmpty()
+        val dirs = root.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() }.orEmpty()
+        noGit = dirs.filter { !File(it, ".git").exists() }.map { it.name }.toSet()
+        local = dirs
     }
 
     fun refreshRepos() = bg("Loading repositories…") {
@@ -128,22 +238,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         remote = GitHubApi.repos(store.token ?: error("Not signed in"))
     }
 
-    fun dirNameFor(url: String): String {
-        val m = Regex("([^/:]+)/([^/]+?)(?:\\.git)?/?$").find(url.trim())
-        return if (m != null) "${m.groupValues[1]}__${m.groupValues[2]}" else "repo-${System.currentTimeMillis()}"
-    }
+    fun dirNameFor(url: String): String = git.dirNameFor(url)
 
     fun clone(url: String, name: String = dirNameFor(url)) = bg("Cloning…") {
         val target = File(root, name)
         if (target.exists()) {
-            snack = "Already on device"
-            open(target)
+            if (File(target, ".git").exists()) {
+                snack = "Already on device"
+                open(target)
+            } else {
+                snack = "A folder named ${target.name} exists without Git data - delete it on the Home screen first"
+            }
             return@bg
         }
         try {
             git.clone(url.trim(), target, Progress { busy = "Cloning… $it" })
         } catch (e: Throwable) {
-            target.deleteRecursively()
+            FileOps.deleteTree(target, busybox)
             throw e
         }
         scanLocal()
@@ -154,10 +265,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         current = d
         dir = d
         store.lastRepo = d.name
-        val sh = Shell(git, root, d, busybox)
+        val sh = Shell(git, root, d, busybox, ctx.filesDir)
+        sh.termux = termuxLink
+        sh.onEdit = { openFile(it) }
+        // Termux mode is only kept when Termux is really usable for this folder.
+        if (termuxMode && TermuxBridge.problem(ctx, d) != null) { termuxMode = false; store.termuxMode = false }
+        sh.useTermux = termuxMode
         shell = sh
+        clearSelection()
         term.clear()
-        term.add(TermLine("CodeBox shell — type 'help' for commands.", 1))
+        term.add(TermLine("CodeBox shell — type 'help' for commands. 'edit <file>' opens the editor.", 1))
         history.clear()
         prompt = sh.prompt()
         status = null; runs = emptyList(); buildView = null; editing = null; branches = emptyList()
@@ -168,31 +285,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeRepo() {
         editing = null
+        clearSelection()
         screen = Screen.HOME
         scanLocal()
     }
 
+    /** The open repository vanished (deleted from the terminal, the Files tab or outside the app). */
+    private fun repoGone(d: File) {
+        if (current?.path == d.path) {
+            current = null; shell = null; editing = null; status = null; gitMissing = false
+            clearSelection()
+            if (screen == Screen.WORK) screen = Screen.HOME
+            snack = "${d.name.replace("__", "/")} no longer exists on this device"
+        }
+        scanLocal()
+    }
+
+    /** Deletes a repository folder INCLUDING its .git data - works for broken repos too. */
     fun deleteLocal(f: File) = bg("Deleting…") {
-        f.deleteRecursively()
-        if (current == f) current = null
+        val wasOpen = current?.canonicalPath == f.canonicalPath
+        git.release()
+        val failed = FileOps.deleteTree(f, busybox)
+        if (wasOpen) { current = null; shell = null; editing = null; status = null; clearSelection() }
+        scanLocal()
+        snack = if (failed.isEmpty()) "Deleted ${f.name.replace("__", "/")}"
+        else "Could not remove everything: ${failed.first()}"
+    }
+
+    fun initRepo() = bg("Initializing…") {
+        val d = current ?: return@bg
+        val r = git.cli(listOf("init"), d)
+        snack = (r.out + r.err).trim()
+        refreshBlocking(d)
         scanLocal()
     }
 
     // ---------- files ----------
 
     fun refreshFiles() {
-        if (!dir.exists()) dir = current ?: root
+        val c = current
+        if (c != null && !c.exists()) { repoGone(c); return }
+        if (!dir.exists()) dir = c ?: root
         entries = dir.listFiles()?.filter { it.name != ".git" }
             ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })).orEmpty()
+        // forget selected items that no longer exist
+        if (selected.isNotEmpty()) {
+            val still = selected.filter { File(it).exists() }.toSet()
+            if (still != selected) { selected = still; if (still.isEmpty()) selecting = false }
+        }
     }
 
-    fun enter(f: File) { dir = f; refreshFiles() }
+    fun enter(f: File) { clearSelection(); dir = f; refreshFiles() }
 
     fun atRoot(): Boolean = dir.canonicalPath == current?.canonicalPath
 
     fun up() {
         val c = current ?: return
-        if (!atRoot()) { dir = dir.parentFile ?: c; refreshFiles() }
+        if (!atRoot()) { clearSelection(); dir = dir.parentFile ?: c; refreshFiles() }
     }
 
     fun relPath(): String {
@@ -216,21 +365,96 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         afterChange()
     }
 
-    fun delete(f: File) = bg {
-        f.deleteRecursively()
+    fun deleteFiles(list: List<File>) = bg("Deleting…") {
+        git.release()
+        val errs = mutableListOf<String>()
+        for (f in list) errs += FileOps.deleteTree(f, busybox)
+        clearSelection()
+        snack = if (errs.isEmpty()) "Deleted ${list.size} item(s)" else "Some items could not be deleted: ${errs.first()}"
+        afterChange()
+    }
+
+    // ----- multi-select, copy, move -----
+
+    fun startSelect(f: File) { selecting = true; selected = setOf(f.path) }
+
+    fun toggleSelect(f: File) {
+        selected = if (f.path in selected) selected - f.path else selected + f.path
+        if (selected.isEmpty()) selecting = false
+    }
+
+    fun selectAll() { selecting = true; selected = entries.map { it.path }.toSet() }
+
+    fun clearSelection() { selecting = false; selected = emptySet() }
+
+    fun selectedFiles(): List<File> = entries.filter { it.path in selected }
+
+    fun copySelected(move: Boolean) {
+        val fs = selectedFiles()
+        if (fs.isEmpty()) return
+        clip = Clip(fs, move)
+        clearSelection()
+        snack = "${fs.size} item(s) ${if (move) "ready to move" else "copied"} - open the destination folder and tap Paste"
+    }
+
+    fun clipOne(f: File, move: Boolean) {
+        clip = Clip(listOf(f), move)
+        snack = "${f.name} ${if (move) "ready to move" else "copied"} - open the destination folder and tap Paste"
+    }
+
+    fun clearClip() { clip = null }
+
+    fun paste() = bg("Pasting…") {
+        val c = clip ?: return@bg
+        val dst = dir
+        val errs = mutableListOf<String>()
+        var ok = 0
+        for (f in c.files) {
+            try {
+                if (c.move) {
+                    if (f.parentFile?.canonicalPath == dst.canonicalPath) { ok++; continue } // already here
+                    FileOps.moveInto(f, dst, busybox = busybox)
+                } else {
+                    FileOps.copyInto(f, dst)
+                }
+                ok++
+            } catch (e: Exception) {
+                errs.add("${f.name}: ${e.message}")
+            }
+        }
+        if (c.move && errs.isEmpty()) clip = null
+        snack = (if (c.move) "Moved" else "Copied") + " $ok of ${c.files.size}" + if (errs.isEmpty()) "" else " - ${errs.first()}"
+        afterChange()
+    }
+
+    // ----- nested repositories -----
+
+    fun isNestedRepo(f: File): Boolean = f.isDirectory && File(f, ".git").exists()
+
+    /** Moves a repository that sits INSIDE the open project up to the top level, as its own repository. */
+    fun promoteNested(f: File) = bg("Moving…") {
+        val origin = runCatching { git.originUrl(f) }.getOrNull()
+        val name = if (!origin.isNullOrBlank()) git.dirNameFor(origin) else f.name
+        git.release()
+        val t = FileOps.moveInto(f, root, name, busybox)
+        scanLocal()
+        snack = "Moved to the repository list as ${t.name.replace("__", "/")}"
         afterChange()
     }
 
     private fun afterChange() {
         refreshFiles()
-        current?.let { runCatching { status = git.status(it) } }
+        current?.let { c ->
+            gitMissing = c.exists() && !File(c, ".git").exists()
+            if (!gitMissing) runCatching { status = git.status(c) }
+        }
     }
 
     suspend fun load(f: File): String = withContext(Dispatchers.IO) { f.readText() }
 
     fun openFile(f: File) {
         when {
-            f.length() > 1_000_000 -> snack = "Too large for the editor (>1 MB) — use Export or the terminal"
+            f.length() > 3_000_000 -> snack = "Too large for the editor (>3 MB) — use Export or the terminal"
             !FileOps.isProbablyText(f) -> snack = "Binary file — use Export to download it"
             else -> editing = f
         }
@@ -268,7 +492,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun extract(f: File) = bg("Extracting…") {
         val target = File(f.parentFile, f.nameWithoutExtension)
-        val n = FileOps.unzip(f, target)
+        // strip = true: a GitHub "Repo-main.zip" holds ONE top folder; without stripping it every extract
+        // produced an extra nested "Repo-main/Repo-main" level.
+        val n = FileOps.unzip(f, target, strip = true)
         snack = "Extracted $n file(s) to ${target.name}/"
         afterChange()
     }
@@ -284,8 +510,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refreshBlocking(d: File?) {
         if (d == null) return
+        if (!d.exists()) { repoGone(d); return }
         refreshFiles()
-        status = try { git.status(d) } catch (e: Throwable) { status }
+        gitMissing = !File(d, ".git").exists()
+        status = if (gitMissing) null else try { git.status(d) } catch (e: Throwable) { status }
     }
 
     fun refreshStatus() {
@@ -358,6 +586,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (term.size > 300) repeat(100) { term.removeAt(0) }
             prompt = sh.prompt()
             termBusy = false
+            scanLocal()                 // `git clone` / `rm` in the terminal change the repository list
             refreshBlocking(current)
         }
     }
