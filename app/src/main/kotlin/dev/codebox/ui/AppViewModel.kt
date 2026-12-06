@@ -93,13 +93,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var runs by mutableStateOf<List<GhRun>>(emptyList())
     var buildView by mutableStateOf<BuildView?>(null)
 
+    /** The previous launch never reached [startupOk] (crash loop) - skip auto-opening the last repo. */
+    private val crashedLastLaunch: Boolean = store.launching
+
+    /** Called by the UI a few seconds after start-up: the app survived, so clear the crash-loop flag. */
+    fun startupOk() {
+        store.launching = false
+    }
+
     init {
+        store.launching = true
         git.reposRoot = root
         if (store.shared && root == privateRoot) snack = "All-files access was revoked - using app storage again"
         scanLocal()
         if (store.token != null) {
             refreshRepos()
-            local.firstOrNull { it.name == store.lastRepo && File(it, ".git").exists() }?.let { open(it) }
+            if (!crashedLastLaunch) local.firstOrNull { it.name == store.lastRepo && File(it, ".git").exists() }?.let { open(it) }
         }
     }
 
