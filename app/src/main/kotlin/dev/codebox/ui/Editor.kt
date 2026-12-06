@@ -275,7 +275,7 @@ fun EditorScreen(vm: AppViewModel, file: File) {
                         Box(if (wrap) Modifier.weight(1f) else Modifier.weight(1f).horizontalScroll(hScroll)) {
                             BasicTextField(
                                 value = cur, onValueChange = { change(it) },
-                                textStyle = style, softWrap = wrap,
+                                textStyle = style,
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                                 modifier = (if (wrap) Modifier.fillMaxWidth() else Modifier.widthIn(min = 320.dp))
