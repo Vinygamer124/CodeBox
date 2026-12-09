@@ -92,6 +92,28 @@ class GitOps(private val store: Store) {
             .setCredentialsProvider(credsFor(url)).setProgressMonitor(pm).call().close()
     }
 
+    /**
+     * Creates a brand-new repository in [dir] (branch `main`, README.md, first commit). When [remoteUrl] is given it is
+     * registered as `origin` and the first commit is pushed there.
+     */
+    fun createNew(dir: File, name: String, remoteUrl: String?, pm: ProgressMonitor = NullProgressMonitor.INSTANCE): String {
+        dir.mkdirs()
+        return Git.init().setDirectory(dir).setInitialBranch("main").call().use { g ->
+            val readme = File(dir, "README.md")
+            if (!readme.exists()) readme.writeText("# $name\n")
+            stageAll(g)
+            val sb = StringBuilder(doCommit(g, "Initial commit")).append('\n')
+            if (remoteUrl != null) {
+                val cfg = g.repository.config
+                cfg.setString("remote", "origin", "url", remoteUrl)
+                cfg.setString("remote", "origin", "fetch", "+refs/heads/*:refs/remotes/origin/*")
+                cfg.save()
+                sb.append(pushG(g, pm))
+            }
+            sb.toString()
+        }
+    }
+
     private fun codes(s: Status): List<Change> {
         val l = mutableListOf<Change>()
         s.conflicting.forEach { l.add(Change("UU", it)) }

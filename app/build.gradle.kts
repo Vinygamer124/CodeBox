@@ -12,12 +12,29 @@ android {
         applicationId = "dev.codebox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+    }
+
+    // One fixed signing key for EVERY build (local and GitHub Actions). Before, each CI run generated a new random
+    // debug key, so every new APK had a different signature and Android refused to update the installed app.
+    // The key is committed on purpose (app/codebox.jks); if this repository is public and you care who can sign
+    // updates, replace it with your own key and load the passwords from secrets instead.
+    signingConfigs {
+        create("codebox") {
+            storeFile = file("codebox.jks")
+            storePassword = "codebox-fixed-key"
+            keyAlias = "codebox"
+            keyPassword = "codebox-fixed-key"
+        }
     }
 
     buildTypes {
-        release { isMinifyEnabled = false }
+        debug { signingConfig = signingConfigs.getByName("codebox") }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("codebox")
+        }
     }
 
     compileOptions {

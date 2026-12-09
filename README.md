@@ -2,6 +2,14 @@
 
 Pocket workspace for GitHub on Android: clone, edit, commit, push, run shell commands, read build logs.
 
+## What's new in 1.2
+- **New repository**: Home > menu > *New repository* - creates the folder, README + first commit on `main`, and (optional) the GitHub repo + first push.
+- **Delete repository**: trash icon on Home or in the GitHub tab; optionally also deletes on GitHub (type `owner/repo` to confirm; token needs the `delete_repo` scope).
+- **Build tab**: *Download* (save errors / full log as .txt) and *Copy all*.
+- **Fixed crash** when reopening the app after swiping it out of recents (init order in the view model).
+- **Fixed crash** when dragging a text selection while scrolling long logs / terminal output.
+- **Fixed signing key** (`app/codebox.jks`): every build has the same signature, so new APKs update over the old one. APKs built before 1.2 used a random key - uninstall once.
+
 ## What's new in 1.1
 - **Termux bridge** - Terminal tab > *Termux*: every line runs in the real Termux bash (python, node, clang, ssh, `pkg` ...). Unknown commands in the built-in shell fall back to Termux automatically. Setup: Terminal > *Termux setup*.
 - **Repositories in shared storage** (optional, required for Termux): Home > menu > *Storage location*.

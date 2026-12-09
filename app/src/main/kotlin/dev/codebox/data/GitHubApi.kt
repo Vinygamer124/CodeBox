@@ -50,9 +50,44 @@ object GitHubApi {
 
     private fun get(url: String, token: String) = body(open(url, token))
 
+    private fun send(method: String, url: String, token: String, json: JSONObject? = null): String {
+        val c = open(url, token)
+        c.requestMethod = method
+        if (json != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+        }
+        return body(c)
+    }
+
     fun user(token: String): GhUser {
         val o = JSONObject(get("$API/user", token))
         return GhUser(o.getString("login"), o.getLong("id"), o.str("name"))
+    }
+
+    /** Creates an empty repository on the signed-in account (needs the `repo` scope). */
+    fun createRepo(token: String, name: String, description: String, isPrivate: Boolean): RemoteRepo {
+        val j = JSONObject().put("name", name).put("private", isPrivate).put("auto_init", false)
+        if (description.isNotBlank()) j.put("description", description)
+        val o = try {
+            JSONObject(send("POST", "$API/user/repos", token, j))
+        } catch (e: IOException) {
+            if (e.message?.contains("422") == true) throw IOException("GitHub could not create '$name' - a repository with that name probably already exists. (${e.message})")
+            throw e
+        }
+        return RemoteRepo(o.getString("full_name"), o.getString("clone_url"), o.optBoolean("private"), o.str("description"))
+    }
+
+    /** Permanently deletes a repository on GitHub. Needs the `delete_repo` scope on the token. */
+    fun deleteRepo(token: String, fullName: String) {
+        try {
+            send("DELETE", "$API/repos/$fullName", token)
+        } catch (e: IOException) {
+            if (e.message?.startsWith("GitHub 403") == true)
+                throw IOException("GitHub refused to delete $fullName. The token needs the \"delete_repo\" scope: create a new token with it and sign in again. (${e.message})")
+            throw e
+        }
     }
 
     fun repos(token: String): List<RemoteRepo> {

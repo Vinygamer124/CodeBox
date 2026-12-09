@@ -47,6 +47,8 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Row
+import dev.codebox.data.RemoteRepo
 import java.io.File
 
 @Composable
@@ -72,11 +74,11 @@ fun LoginScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                 Text("Sign in")
             }
             OutlinedButton(
-                onClick = { uri.openUri("https://github.com/settings/tokens/new?scopes=repo,workflow&description=CodeBox") },
+                onClick = { uri.openUri("https://github.com/settings/tokens/new?scopes=repo,workflow,delete_repo&description=CodeBox") },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Create a token on GitHub") }
             Text(
-                "Scopes: repo (clone/push private repos) and workflow (read build logs). " +
+                "Scopes: repo (clone/push/create repos), workflow (read build logs) and delete_repo (only needed to delete repositories on GitHub). " +
                     "The token is encrypted with the Android Keystore and only ever sent to github.com.",
                 style = MaterialTheme.typography.bodySmall
             )
@@ -94,6 +96,8 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
     var identityDlg by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var toDelete by remember { mutableStateOf<File?>(null) }
+    var newRepoDlg by remember { mutableStateOf(false) }
+    var remoteToDelete by remember { mutableStateOf<RemoteRepo?>(null) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -105,6 +109,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("New repository") }, onClick = { menu = false; newRepoDlg = true })
                             DropdownMenuItem(text = { Text("Clone from URL") }, onClick = { menu = false; cloneDlg = true })
                             DropdownMenuItem(text = { Text("Git identity") }, onClick = { menu = false; identityDlg = true })
                             DropdownMenuItem(text = { Text("Storage location") }, onClick = { menu = false; vm.storageDialog = true })
@@ -155,8 +160,11 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                                 if (d.isNotBlank()) Text(d, maxLines = 2)
                             },
                             trailingContent = {
-                                TextButton(onClick = { if (have != null) vm.open(have) else vm.clone(r.cloneUrl, dirName) }) {
-                                    Text(if (have != null) "Open" else "Clone")
+                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    TextButton(onClick = { if (have != null) vm.open(have) else vm.clone(r.cloneUrl, dirName) }) {
+                                        Text(if (have != null) "Open" else "Clone")
+                                    }
+                                    IconButton(onClick = { remoteToDelete = r }) { Icon(Icons.Default.Delete, "Delete") }
                                 }
                             }
                         )
@@ -184,8 +192,17 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
             dismissButton = { TextButton(onClick = { identityDlg = false }) { Text("Cancel") } }
         )
     }
+    if (newRepoDlg) NewRepoDialog(onDismiss = { newRepoDlg = false }) { n, d, p, g -> newRepoDlg = false; vm.createRepo(n, d, p, g) }
     toDelete?.let { f ->
-        ConfirmDialog("Remove ${pretty(f)}?", "Deletes the folder and its Git data from this device. Unpushed commits will be lost.",
-            onDismiss = { toDelete = null }) { vm.deleteLocal(f); toDelete = null }
+        DeleteRepoDialog(f, vm.remoteFor(f), onDismiss = { toDelete = null }) { _, alsoRemote ->
+            toDelete = null
+            if (alsoRemote) vm.deleteRepo(f, vm.remoteFor(f)) else vm.deleteLocal(f)
+        }
+    }
+    remoteToDelete?.let { r ->
+        DeleteRepoDialog(vm.localFor(r), r, remoteFirst = true, onDismiss = { remoteToDelete = null }) { withLocal, _ ->
+            remoteToDelete = null
+            vm.deleteRepo(if (withLocal) vm.localFor(r) else null, r)
+        }
     }
 }

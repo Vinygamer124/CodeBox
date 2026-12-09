@@ -32,7 +32,17 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.codebox.data.RemoteRepo
 import dev.codebox.data.TermuxBridge
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import java.io.File
 
 private fun mark(ok: Boolean) = if (ok) "✅" else "❌"
 
@@ -134,5 +144,79 @@ fun StorageDialog(vm: AppViewModel) {
             }
         },
         confirmButton = { TextButton(onClick = { vm.storageDialog = false }) { Text("Close") } }
+    )
+}
+
+
+/** Name / description / visibility of a new repository; optionally created on GitHub too. */
+@Composable
+fun NewRepoDialog(onDismiss: () -> Unit, onCreate: (name: String, desc: String, priv: Boolean, github: Boolean) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var desc by remember { mutableStateOf("") }
+    var priv by remember { mutableStateOf(true) }
+    var github by remember { mutableStateOf(true) }
+    val valid = Regex("[A-Za-z0-9._-]{1,100}").matches(name.trim()) && name.trim() != "." && name.trim() != ".."
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New repository") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Repository name") }, singleLine = true,
+                    isError = name.isNotBlank() && !valid, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(desc, { desc = it }, label = { Text("Description (optional)") }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = github, onCheckedChange = { github = it })
+                    Spacer(Modifier.width(12.dp))
+                    Text("Also create on GitHub and push")
+                }
+                if (github) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = priv, onCheckedChange = { priv = it })
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (priv) "Private" else "Public")
+                }
+                Text("Creates a README.md and a first commit on branch main.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onCreate(name.trim(), desc.trim(), priv, github) }, enabled = valid) { Text("Create") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/**
+ * Delete a repository. With [remote] set the user can also delete it on GitHub (permanent) - that needs the exact
+ * "owner/repo" typed in. With [localDir] == null only the GitHub repository is deleted.
+ */
+@Composable
+fun DeleteRepoDialog(localDir: File?, remote: RemoteRepo?, remoteFirst: Boolean = false, onDismiss: () -> Unit, onConfirm: (deleteLocal: Boolean, deleteRemote: Boolean) -> Unit) {
+    var alsoRemote by remember { mutableStateOf(localDir == null || remoteFirst) }
+    var typed by remember { mutableStateOf("") }
+    val shown = remote?.fullName ?: localDir?.name?.replace("__", "/").orEmpty()
+    val ok = !alsoRemote || (remote != null && typed.trim() == remote.fullName)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete $shown?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (localDir != null) Text(if (remoteFirst) "The local copy on this device is removed too (including unpushed commits)." else "Removes the folder and its Git data from this device. Unpushed commits will be lost.")
+                if (remote != null && localDir != null && !remoteFirst) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = alsoRemote, onCheckedChange = { alsoRemote = it })
+                    Text("Also delete on GitHub")
+                }
+                if (alsoRemote && remote != null) {
+                    Text(
+                        "PERMANENT: ${remote.fullName} is deleted on GitHub with all issues, releases and history. " +
+                            "Needs a token with the delete_repo scope. Type the full name to confirm:",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(typed, { typed = it }, singleLine = true, label = { Text(remote.fullName) }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(localDir != null, alsoRemote && remote != null) }, enabled = ok) {
+                Text(if (alsoRemote) "Delete forever" else "Delete")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

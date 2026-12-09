@@ -101,16 +101,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.launching = false
     }
 
-    init {
-        store.launching = true
-        git.reposRoot = root
-        if (store.shared && root == privateRoot) snack = "All-files access was revoked - using app storage again"
-        scanLocal()
-        if (store.token != null) {
-            refreshRepos()
-            if (!crashedLastLaunch) local.firstOrNull { it.name == store.lastRepo && File(it, ".git").exists() }?.let { open(it) }
-        }
-    }
 
     // ---------- storage location ----------
 
@@ -312,13 +302,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Deletes a repository folder INCLUDING its .git data - works for broken repos too. */
     fun deleteLocal(f: File) = bg("Deleting…") {
+        val failed = deleteLocalNow(f)
+        snack = if (failed.isEmpty()) "Deleted ${f.name.replace("__", "/")}"
+        else "Could not remove everything: ${failed.first()}"
+    }
+
+    private fun deleteLocalNow(f: File): List<String> {
         val wasOpen = current?.canonicalPath == f.canonicalPath
         git.release()
         val failed = FileOps.deleteTree(f, busybox)
-        if (wasOpen) { current = null; shell = null; editing = null; status = null; clearSelection() }
+        if (wasOpen) {
+            current = null; shell = null; editing = null; status = null; clearSelection()
+            if (screen == Screen.WORK) screen = Screen.HOME
+        }
         scanLocal()
-        snack = if (failed.isEmpty()) "Deleted ${f.name.replace("__", "/")}"
-        else "Could not remove everything: ${failed.first()}"
+        return failed
+    }
+
+    /** Local folder name CodeBox uses for a GitHub repository ("owner/repo" -> "owner__repo"). */
+    fun localFor(r: RemoteRepo): File? = local.firstOrNull { it.name == r.fullName.replace("/", "__") }
+
+    /** The GitHub repository that belongs to a local folder (matched by name among the account's repositories). */
+    fun remoteFor(f: File): RemoteRepo? = remote.firstOrNull { it.fullName.replace("/", "__") == f.name }
+
+    /**
+     * Deletes a repository on GitHub (permanent) and/or on this device. GitHub goes first: if it fails
+     * (e.g. token without delete_repo) nothing local is touched.
+     */
+    fun deleteRepo(localDir: File?, remoteRepo: RemoteRepo?) = bg("Deleting…") {
+        val msgs = mutableListOf<String>()
+        if (remoteRepo != null) {
+            GitHubApi.deleteRepo(store.token ?: error("Not signed in"), remoteRepo.fullName)
+            remote = remote.filter { it.fullName != remoteRepo.fullName }
+            msgs.add("Deleted ${remoteRepo.fullName} on GitHub")
+        }
+        if (localDir != null) {
+            val failed = deleteLocalNow(localDir)
+            msgs.add(if (failed.isEmpty()) "removed from this device" else "local folder not fully removed: ${failed.first()}")
+        }
+        snack = msgs.joinToString(", ")
+    }
+
+    /** Creates a new repository: always on this device, optionally on GitHub too (then the first commit is pushed). */
+    fun createRepo(name: String, description: String, isPrivate: Boolean, onGithub: Boolean) = bg("Creating…") {
+        val n = name.trim()
+        require(Regex("[A-Za-z0-9._-]{1,100}").matches(n) && n != "." && n != "..") { "Name may only contain letters, digits, '.', '_' and '-'" }
+        val token = store.token ?: error("Not signed in")
+        val owner = store.login.ifBlank { error("Not signed in") }
+        val target = File(root, "${owner}__$n")
+        if (target.exists()) error("A repository named $owner/$n already exists on this device")
+        var remoteUrl: String? = null
+        if (onGithub) {
+            busy = "Creating on GitHub…"
+            val r = GitHubApi.createRepo(token, n, description, isPrivate)
+            remoteUrl = r.cloneUrl
+            remote = listOf(r) + remote.filter { it.fullName != r.fullName }
+        }
+        busy = "Initializing…"
+        try {
+            git.createNew(target, n, remoteUrl, Progress { busy = "Pushing… $it" })
+        } catch (e: Throwable) {
+            // GitHub repo exists but the push failed: keep the local repo so the user can retry with Push.
+            scanLocal()
+            if (target.exists() && File(target, ".git").exists()) { open(target); throw java.io.IOException("Created, but first push failed: ${e.message}") }
+            throw e
+        }
+        scanLocal()
+        open(target)
+        snack = if (onGithub) "Created $owner/$n on GitHub and on this device" else "Created $owner/$n on this device"
     }
 
     fun initRepo() = bg("Initializing…") {
@@ -499,6 +550,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         snack = "Exported ${f.name}"
     }
 
+    /** Writes [text] to a user-chosen document (used by the "Download log / errors" button). */
+    fun saveText(uri: Uri, text: String) = bg("Saving…") {
+        val os = ctx.contentResolver.openOutputStream(uri) ?: error("Cannot write there")
+        os.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        snack = "Saved ${text.lines().size} line(s)"
+    }
+
     fun extract(f: File) = bg("Extracting…") {
         val target = File(f.parentFile, f.nameWithoutExtension)
         // strip = true: a GitHub "Repo-main.zip" holds ONE top folder; without stripping it every extract
@@ -625,6 +683,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (pick.isEmpty()) error("No jobs for this run yet")
             val lines = pick.flatMap { BuildLog.clean(GitHubApi.jobLog(token, name, it.id)) }
             buildView = BuildView(run.id, run.title, BuildLog.errors(lines), lines)
+        }
+    }
+
+    // IMPORTANT: keep this block LAST. Kotlin runs property initializers and init blocks in source order; when it
+    // sat near the top, open() ran before `termuxLink` (by lazy) and `gitLock` were initialized -> NullPointerException
+    // on every cold start that auto-opened the last repository (crash after swiping the app out of recents).
+    init {
+        store.launching = true
+        git.reposRoot = root
+        if (store.shared && root == privateRoot) snack = "All-files access was revoked - using app storage again"
+        scanLocal()
+        if (store.token != null) {
+            refreshRepos()
+            if (!crashedLastLaunch) local.firstOrNull { it.name == store.lastRepo && File(it, ".git").exists() }?.let {
+                try { open(it) } catch (e: Throwable) { current = null; screen = Screen.HOME; snack = "Could not reopen ${it.name}: ${e.message}" }
+            }
         }
     }
 }

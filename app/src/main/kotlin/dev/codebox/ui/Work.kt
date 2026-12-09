@@ -68,6 +68,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -389,14 +391,15 @@ fun TerminalTab(vm: AppViewModel) {
             FilterChip(selected = vm.termuxMode, onClick = { vm.switchTermux(true) }, label = { Text("Termux") })
             AssistChip(onClick = { vm.termuxDialog = true }, label = { Text("⚙ Termux setup") })
         }
-        SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                state = list,
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
-                contentPadding = PaddingValues(10.dp)
-            ) {
-                items(vm.term.size) { i ->
-                    val t = vm.term[i]
+        // One SelectionContainer PER line (not around the LazyColumn): selecting across a scrolling lazy list crashes Compose.
+        LazyColumn(
+            state = list,
+            modifier = Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer),
+            contentPadding = PaddingValues(10.dp)
+        ) {
+            items(vm.term.size) { i ->
+                val t = vm.term.getOrNull(i) ?: return@items
+                SelectionContainer {
                     Text(
                         t.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
                         color = when (t.kind) {
@@ -460,8 +463,14 @@ fun TerminalInputBar(vm: AppViewModel, input: String, onInput: (String) -> Unit)
 @Composable
 fun BuildTab(vm: AppViewModel) {
     var showFull by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
     LaunchedEffect(vm.current) { if (vm.runs.isEmpty()) vm.loadRuns() }
     val bv = vm.buildView
+    val lines = if (bv == null) emptyList() else if (showFull) bv.full else bv.errors
+
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) vm.saveText(uri, lines.joinToString("\n"))
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -480,26 +489,26 @@ fun BuildTab(vm: AppViewModel) {
             }
         }
         if (bv != null) {
-            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
+            ) {
                 FilterChip(selected = !showFull, onClick = { showFull = false }, label = { Text("Errors (${bv.errors.size})") })
                 FilterChip(selected = showFull, onClick = { showFull = true }, label = { Text("Full log") })
+                AssistChip(
+                    onClick = { save.launch("build-${bv.runId}-${if (showFull) "full-log" else "errors"}.txt") },
+                    enabled = lines.isNotEmpty(), label = { Text("⬇ Download") }
+                )
+                AssistChip(
+                    onClick = { clipboard.setText(AnnotatedString(lines.joinToString("\n"))); vm.snack = "Copied ${lines.size} line(s)" },
+                    enabled = lines.isNotEmpty(), label = { Text("Copy all") }
+                )
             }
-            val lines = if (showFull) bv.full else bv.errors
             if (lines.isEmpty()) Text("No errors found in this run's log.", Modifier.padding(16.dp))
-            SelectionContainer(Modifier.weight(1f)) {
-                LazyColumn(
-                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
-                    contentPadding = PaddingValues(10.dp)
-                ) {
-                    items(lines.size) { i ->
-                        Text(
-                            lines[i], fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp,
-                            color = if (!showFull || lines[i].startsWith("e: ") || lines[i].contains("error", ignoreCase = true))
-                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
+            LogView(
+                lines, Modifier.weight(1f).fillMaxWidth(),
+                isError = { !showFull || it.startsWith("e: ") || it.contains("error", ignoreCase = true) }
+            )
         }
     }
 }
