@@ -12,6 +12,9 @@ data class GhRun(
     val id: Long, val title: String, val status: String, val conclusion: String,
     val branch: String, val sha: String, val created: String
 )
+data class GhAsset(val id: Long, val name: String, val size: Long)
+data class GhRelease(val id: Long, val tag: String, val name: String, val prerelease: Boolean, val date: String, val assets: List<GhAsset>)
+data class GhArtifact(val id: Long, val name: String, val size: Long, val expired: Boolean, val date: String)
 data class GhJob(val id: Long, val name: String, val conclusion: String)
 
 private fun JSONObject.str(k: String): String = if (isNull(k)) "" else optString(k)
@@ -119,6 +122,59 @@ object GitHubApi {
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             GhJob(o.getLong("id"), o.str("name"), o.str("conclusion"))
+        }
+    }
+
+    fun releases(token: String, repo: String): List<GhRelease> {
+        val arr = JSONArray(get("$API/repos/$repo/releases?per_page=20", token))
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val a = o.optJSONArray("assets") ?: JSONArray()
+            GhRelease(
+                o.getLong("id"), o.str("tag_name"), o.str("name"), o.optBoolean("prerelease"),
+                o.str("published_at").ifBlank { o.str("created_at") },
+                (0 until a.length()).map { j -> a.getJSONObject(j).let { GhAsset(it.getLong("id"), it.str("name"), it.optLong("size")) } }
+            )
+        }
+    }
+
+    fun artifacts(token: String, repo: String): List<GhArtifact> {
+        val arr = JSONObject(get("$API/repos/$repo/actions/artifacts?per_page=30", token)).getJSONArray("artifacts")
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            GhArtifact(o.getLong("id"), o.str("name"), o.optLong("size_in_bytes"), o.optBoolean("expired"), o.str("created_at"))
+        }
+    }
+
+    fun assetPath(repo: String, id: Long) = "repos/$repo/releases/assets/$id"
+    fun artifactPath(repo: String, id: Long) = "repos/$repo/actions/artifacts/$id/zip"
+
+    /** Streams a release asset / artifact zip into [out]. GitHub answers with a 302 to a pre-signed URL (no token there). */
+    fun download(token: String, path: String, out: java.io.OutputStream, onBytes: (Long) -> Unit) {
+        var c = open("$API/$path", token)
+        c.setRequestProperty("Accept", "application/octet-stream")
+        c.instanceFollowRedirects = false
+        var code = c.responseCode
+        if (code in 300..399) {
+            val loc = c.getHeaderField("Location") ?: throw IOException("Download redirect missing")
+            c = open(loc, null)
+            c.setRequestProperty("Accept", "*/*")
+            c.readTimeout = 60_000
+            code = c.responseCode
+        }
+        if (code !in 200..299) { body(c); throw IOException("Download failed ($code)") }
+        c.inputStream.use { i ->
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            var lastReport = 0L
+            while (true) {
+                val n = i.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                total += n
+                if (total - lastReport >= 256 * 1024) { lastReport = total; onBytes(total) }
+            }
+            onBytes(total)
         }
     }
 

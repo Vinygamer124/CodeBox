@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun Root(vm: AppViewModel = viewModel()) {
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { vm.restoreLastRepo() }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(4000)
         vm.startupOk()

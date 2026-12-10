@@ -190,6 +190,7 @@ fun NewRepoDialog(onDismiss: () -> Unit, onCreate: (name: String, desc: String, 
 fun DeleteRepoDialog(localDir: File?, remote: RemoteRepo?, remoteFirst: Boolean = false, onDismiss: () -> Unit, onConfirm: (deleteLocal: Boolean, deleteRemote: Boolean) -> Unit) {
     var alsoRemote by remember { mutableStateOf(localDir == null || remoteFirst) }
     var typed by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
     val shown = remote?.fullName ?: localDir?.name?.replace("__", "/").orEmpty()
     val ok = !alsoRemote || (remote != null && typed.trim() == remote.fullName)
     AlertDialog(
@@ -209,6 +210,10 @@ fun DeleteRepoDialog(localDir: File?, remote: RemoteRepo?, remoteFirst: Boolean 
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(typed, { typed = it }, singleLine = true, label = { Text(remote.fullName) }, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { clipboard.getText()?.text?.let { typed = it.trim() } }, modifier = Modifier.weight(1f)) { Text("Paste") }
+                        OutlinedButton(onClick = { typed = remote.fullName }, modifier = Modifier.weight(1f)) { Text("Fill name") }
+                    }
                 }
             }
         },

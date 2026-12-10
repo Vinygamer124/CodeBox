@@ -19,6 +19,9 @@ import dev.codebox.data.FileOps
 import dev.codebox.data.GitHubApi
 import dev.codebox.data.GitOps
 import dev.codebox.data.GhRun
+import dev.codebox.data.GhAsset
+import dev.codebox.data.GhArtifact
+import dev.codebox.data.GhRelease
 import dev.codebox.data.Progress
 import dev.codebox.data.RemoteRepo
 import dev.codebox.data.RepoStatus
@@ -386,7 +389,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = current
         if (c != null && !c.exists()) { repoGone(c); return }
         if (!dir.exists()) dir = c ?: root
-        entries = dir.listFiles()?.filter { it.name != ".git" }
+        val d = dir
+        entries = d.listFiles()?.filter { it.name != ".git" }
             ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })).orEmpty()
         // forget selected items that no longer exist
         if (selected.isNotEmpty()) {
@@ -672,6 +676,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- releases & artifacts ----------
+
+    var releases by mutableStateOf<List<GhRelease>>(emptyList())
+    var artifacts by mutableStateOf<List<GhArtifact>>(emptyList())
+
+    fun loadReleases() {
+        val d = current ?: return
+        bg("Loading releases…") {
+            val name = fullName(d) ?: error("This repository has no GitHub origin")
+            releases = GitHubApi.releases(store.token ?: error("Not signed in"), name)
+            if (releases.isEmpty()) snack = "No releases in this repository"
+        }
+    }
+
+    fun loadArtifacts() {
+        val d = current ?: return
+        bg("Loading artifacts…") {
+            val name = fullName(d) ?: error("This repository has no GitHub origin")
+            artifacts = GitHubApi.artifacts(store.token ?: error("Not signed in"), name)
+            if (artifacts.isEmpty()) snack = "No artifacts in this repository"
+        }
+    }
+
+    private fun repoFullName(): String? = (current?.let { runCatching { fullName(it) }.getOrNull() }).also { if (it == null) snack = "This repository has no GitHub origin" }
+    fun assetPath(a: GhAsset): String? = repoFullName()?.let { GitHubApi.assetPath(it, a.id) }
+    fun artifactPath(a: GhArtifact): String? = repoFullName()?.let { GitHubApi.artifactPath(it, a.id) }
+
+    /** Downloads a release asset / artifact zip ([path] from assetPath / artifactPath) into the document the user picked. */
+    fun downloadTo(path: String, label: String, uri: Uri) = bg("Downloading $label…") {
+        val token = store.token ?: error("Not signed in")
+        val os = ctx.contentResolver.openOutputStream(uri) ?: error("Cannot write there")
+        os.use { out -> GitHubApi.download(token, path, out) { busy = "Downloading $label… ${FileOps.humanSize(it)}" } }
+        snack = "Downloaded $label"
+    }
+
     fun loadBuild(run: GhRun) {
         val d = current ?: return
         bg("Fetching log…") {
@@ -686,19 +725,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // IMPORTANT: keep this block LAST. Kotlin runs property initializers and init blocks in source order; when it
-    // sat near the top, open() ran before `termuxLink` (by lazy) and `gitLock` were initialized -> NullPointerException
-    // on every cold start that auto-opened the last repository (crash after swiping the app out of recents).
+    // IMPORTANT: keep this block LAST (property initializers / init blocks run in source order; `termuxLink` and
+    // `gitLock` are declared further up/down and must exist before anything calls open()).
+    // The last repository is NOT opened here any more: the constructor runs inside Compose's composition snapshot, and
+    // state written there raced with the background refresh threads, which left the Files tab listing the repositories
+    // folder (a repo "inside" another repo). See [restoreLastRepo], called from a LaunchedEffect.
     init {
         store.launching = true
         git.reposRoot = root
         if (store.shared && root == privateRoot) snack = "All-files access was revoked - using app storage again"
         scanLocal()
-        if (store.token != null) {
-            refreshRepos()
-            if (!crashedLastLaunch) local.firstOrNull { it.name == store.lastRepo && File(it, ".git").exists() }?.let {
-                try { open(it) } catch (e: Throwable) { current = null; screen = Screen.HOME; snack = "Could not reopen ${it.name}: ${e.message}" }
-            }
+        if (store.token != null) refreshRepos()
+    }
+
+    /** Re-opens the repository that was open last time (not after a crash). Call once, after the first composition. */
+    fun restoreLastRepo() {
+        if (store.token == null || crashedLastLaunch || current != null || screen != Screen.HOME) return
+        local.firstOrNull { it.name == store.lastRepo && File(it, ".git").exists() }?.let {
+            try { open(it) } catch (e: Throwable) { current = null; screen = Screen.HOME; snack = "Could not reopen ${it.name}: ${e.message}" }
         }
     }
 }

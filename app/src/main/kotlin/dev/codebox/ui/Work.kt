@@ -128,7 +128,7 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                 // Bàn phím đang mở ở tab Terminal thì ẩn thanh điều hướng cho rộng chỗ gõ
                 if (!(tab == 2 && imeOpen)) {
                     NavigationBar {
-                        listOf("Files" to "📁", "Git" to "🌿", "Terminal" to "⌨️", "Build" to "🛠️").forEachIndexed { i, (label, emoji) ->
+                        listOf("Files" to "📁", "Git" to "🌿", "Terminal" to "⌨️", "Build" to "🛠️", "Downloads" to "⬇️").forEachIndexed { i, (label, emoji) ->
                             NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(emoji) }, label = { Text(label) })
                         }
                     }
@@ -141,7 +141,8 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                 0 -> FilesTab(vm)
                 1 -> GitTab(vm)
                 2 -> TerminalTab(vm)
-                else -> BuildTab(vm)
+                3 -> BuildTab(vm)
+                else -> DownloadsTab(vm)
             }
         }
     }
@@ -509,6 +510,67 @@ fun BuildTab(vm: AppViewModel) {
                 lines, Modifier.weight(1f).fillMaxWidth(),
                 isError = { !showFull || it.startsWith("e: ") || it.contains("error", ignoreCase = true) }
             )
+        }
+    }
+}
+
+
+// ------------------------------------------------------------------ Downloads (releases + Actions artifacts)
+
+private data class DlTarget(val path: String, val name: String)
+
+@Composable
+fun DownloadsTab(vm: AppViewModel) {
+    var artifactsMode by rememberSaveable { mutableStateOf(false) }
+    var target by remember { mutableStateOf<DlTarget?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val t = target
+        if (uri != null && t != null) vm.downloadTo(t.path, t.name, uri)
+    }
+    LaunchedEffect(vm.current, artifactsMode) {
+        if (artifactsMode) { if (vm.artifacts.isEmpty()) vm.loadArtifacts() } else if (vm.releases.isEmpty()) vm.loadReleases()
+    }
+    fun start(path: String, name: String) { target = DlTarget(path, name); save.launch(name) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = !artifactsMode, onClick = { artifactsMode = false }, label = { Text("Releases") })
+            Spacer(Modifier.width(8.dp))
+            FilterChip(selected = artifactsMode, onClick = { artifactsMode = true }, label = { Text("Actions artifacts") })
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { if (artifactsMode) vm.loadArtifacts() else vm.loadReleases() }) { Icon(Icons.Default.Refresh, "Refresh") }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (!artifactsMode) {
+                if (vm.releases.isEmpty()) item { Text("No releases loaded.", Modifier.padding(16.dp)) }
+                vm.releases.forEach { r ->
+                    item(key = "r${r.id}") {
+                        Text(
+                            (r.name.ifBlank { r.tag }) + (if (r.prerelease) "  (pre-release)" else "") + "\n" + r.tag + " · " + r.date.take(10),
+                            Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp), style = MaterialTheme.typography.titleSmall
+                        )
+                        if (r.assets.isEmpty()) Text("No files attached", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                    items(r.assets, key = { "a${it.id}" }) { a ->
+                        ListItem(
+                            headlineContent = { Text(a.name, maxLines = 2) },
+                            supportingContent = { Text(FileOps.humanSize(a.size)) },
+                            trailingContent = { TextButton(onClick = { vm.assetPath(a)?.let { start(it, a.name) } }) { Text("⬇ Download") } }
+                        )
+                    }
+                }
+            } else {
+                if (vm.artifacts.isEmpty()) item { Text("No artifacts loaded.", Modifier.padding(16.dp)) }
+                items(vm.artifacts, key = { it.id }) { a ->
+                    ListItem(
+                        headlineContent = { Text(a.name, maxLines = 2) },
+                        supportingContent = { Text(FileOps.humanSize(a.size) + " · " + a.date.take(10) + if (a.expired) " · expired" else "") },
+                        trailingContent = {
+                            TextButton(onClick = { vm.artifactPath(a)?.let { start(it, a.name + ".zip") } }, enabled = !a.expired) { Text("⬇ Download") }
+                        }
+                    )
+                }
+            }
         }
     }
 }

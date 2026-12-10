@@ -3,6 +3,9 @@
 Pocket workspace for GitHub on Android: clone, edit, commit, push, run shell commands, read build logs.
 
 ## What's new in 1.2
+- **Downloads tab**: download release files and GitHub Actions artifacts (saved as .zip) to any folder you pick.
+- Delete dialog has *Paste* / *Fill name* buttons for the confirmation text.
+- Fixed the Files tab sometimes listing the repositories folder (a repo "inside" another) right after launch.
 - **New repository**: Home > menu > *New repository* - creates the folder, README + first commit on `main`, and (optional) the GitHub repo + first push.
 - **Delete repository**: trash icon on Home or in the GitHub tab; optionally also deletes on GitHub (type `owner/repo` to confirm; token needs the `delete_repo` scope).
 - **Build tab**: *Download* (save errors / full log as .txt) and *Copy all*.
