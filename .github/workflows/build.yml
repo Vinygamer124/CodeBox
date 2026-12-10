@@ -1,8 +1,9 @@
-name: Build debug APK
+name: Build and release APK
 
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -29,30 +30,43 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build debug APK
-        run: gradle --no-daemon --stacktrace assembleDebug
+      # Signed with the fixed key app/codebox.jks, so every APK updates the previous one.
+      - name: Build release APK
+        run: gradle --no-daemon --stacktrace assembleRelease
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk CodeBox-debug.apk
+      - name: Name the APK
+        run: |
+          VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "CodeBox-$VERSION.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CodeBox-debug-apk
-          path: CodeBox-debug.apk
+          name: CodeBox-apk
+          path: CodeBox-*.apk
 
-      - name: Publish to GitHub Release (debug-latest)
-        if: github.event_name != 'pull_request'
+      # Every push to main: one rolling release "latest" that always holds the newest APK.
+      - name: Publish rolling release (latest)
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete debug-latest --cleanup-tag --yes || true
+          gh release delete latest --cleanup-tag --yes || true
           for i in 1 2 3; do
-            gh release create debug-latest CodeBox-debug.apk \
-              --prerelease \
-              --title "Debug build #${{ github.run_number }}" \
+            gh release create latest "CodeBox-$VERSION.apk" \
+              --title "CodeBox $VERSION (build #${{ github.run_number }})" \
               --notes "Commit ${{ github.sha }}" \
-              --target "${{ github.sha }}" && exit 0
+              --target "${{ github.sha }}" --latest && exit 0
             sleep 5
-            gh release delete debug-latest --cleanup-tag --yes || true
+            gh release delete latest --cleanup-tag --yes || true
           done
           exit 1
+
+      # Pushing a tag like v1.2 creates a permanent, versioned release.
+      - name: Publish versioned release (tags)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" "CodeBox-$VERSION.apk" \
+            --title "CodeBox ${{ github.ref_name }}" --generate-notes

@@ -22,6 +22,6 @@ Pocket workspace for GitHub on Android: clone, edit, commit, push, run shell com
 - **Nested-repo fix**: terminal `git clone <url>` clones to the top level (`owner__repo`), ZIP extract strips the single top folder, nested repos are flagged and can be moved out.
 
 ## Build
-GitHub Actions (`.github/workflows/build.yml`) builds `CodeBox-debug.apk`; locally: `gradle assembleDebug` (JDK 17, Android SDK 35).
+GitHub Actions (`.github/workflows/build.yml`) builds a signed `CodeBox-<version>.apk` and publishes it to the `latest` release on every push (tag `v*` = permanent release); locally: `gradle assembleDebug` (JDK 17, Android SDK 35).
 
 BusyBox (`libbusybox.so`) is from osm0sis' busybox-ndk.
