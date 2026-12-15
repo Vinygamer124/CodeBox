@@ -3,7 +3,10 @@
 Pocket workspace for GitHub on Android: clone, edit, commit, push, run shell commands, read build logs.
 
 ## What's new in 1.2
-- **Downloads tab**: download release files and GitHub Actions artifacts (saved as .zip) to any folder you pick.
+- **Downloads tab**: download release files and GitHub Actions artifacts to any folder you pick, with a live progress card (percent, speed, time left), automatic resume after network errors and a Cancel button. Releases and artifacts can also be deleted from here.
+- **Repository settings** (⋮ menu in a repository, or on a repository row): rename (the local folder and `origin` follow), switch private ⇄ public, edit the description, archive, open on GitHub.
+- **Build tab**: live progress of a running build (current step, step counter, elapsed time, auto-refresh), re-run / re-run failed jobs / cancel / delete a run, and start a workflow by hand (▶).
+- **Files tab**: files and folders with uncommitted changes are highlighted in yellow; opening a repository and folders are animated.
 - Delete dialog has *Paste* / *Fill name* buttons for the confirmation text.
 - Fixed the Files tab sometimes listing the repositories folder (a repo "inside" another) right after launch.
 - **New repository**: Home > menu > *New repository* - creates the folder, README + first commit on `main`, and (optional) the GitHub repo + first push.

@@ -225,3 +225,58 @@ fun DeleteRepoDialog(localDir: File?, remote: RemoteRepo?, remoteFirst: Boolean 
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+/** Rename, change visibility (private <-> public), description and archive state of a GitHub repository. */
+@Composable
+fun RepoSettingsDialog(vm: AppViewModel, repo: RemoteRepo) {
+    var name by remember(repo.fullName) { mutableStateOf(repo.fullName.substringAfter('/')) }
+    var desc by remember(repo.fullName) { mutableStateOf(repo.description) }
+    var priv by remember(repo.fullName) { mutableStateOf(repo.isPrivate) }
+    var archived by remember(repo.fullName) { mutableStateOf(repo.archived) }
+    var confirmPublic by remember { mutableStateOf(false) }
+    val renamed = name.trim() != repo.fullName.substringAfter('/')
+    val goingPublic = repo.isPrivate && !priv
+    val changed = renamed || desc != repo.description || priv != repo.isPrivate || archived != repo.archived
+    fun save() = vm.saveRepoSettings(repo, name, desc, priv, archived)
+
+    AlertDialog(
+        onDismissRequest = { vm.repoSettings = null },
+        title = { Text(repo.fullName, maxLines = 2) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Repository name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (renamed) Text(
+                    "The folder on this device and the origin URL are renamed too. GitHub redirects the old address.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(desc, { desc = it }, label = { Text("Description") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = !priv, onCheckedChange = { priv = !it })
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(if (priv) "Private" else "Public", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (priv) "Only you and people you invite can see it." else "Anyone on the internet can see this repository.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = archived, onCheckedChange = { archived = it })
+                    Text("Archived (read-only)")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = changed && name.isNotBlank(), onClick = { if (goingPublic) confirmPublic = true else save() }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { vm.repoSettings = null }) { Text("Cancel") } }
+    )
+    if (confirmPublic) {
+        ConfirmDialog(
+            "Make repository public?",
+            "Everyone will be able to see all code and the full history of ${repo.fullName}, including anything secret committed earlier (keys, passwords, keystores).",
+            confirm = "Make public", onDismiss = { confirmPublic = false }
+        ) { confirmPublic = false; save() }
+    }
+}

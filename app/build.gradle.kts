@@ -12,8 +12,8 @@ android {
         applicationId = "dev.codebox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     // One fixed signing key for EVERY build (local and GitHub Actions). Before, each CI run generated a new random
@@ -60,6 +60,7 @@ android {
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+    implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")

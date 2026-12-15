@@ -7,17 +7,32 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 data class GhUser(val login: String, val id: Long, val name: String)
-data class RemoteRepo(val fullName: String, val cloneUrl: String, val isPrivate: Boolean, val description: String)
+data class RemoteRepo(
+    val fullName: String, val cloneUrl: String, val isPrivate: Boolean, val description: String,
+    val htmlUrl: String = "", val archived: Boolean = false, val defaultBranch: String = "main"
+)
 data class GhRun(
     val id: Long, val title: String, val status: String, val conclusion: String,
-    val branch: String, val sha: String, val created: String
+    val branch: String, val sha: String, val created: String, val htmlUrl: String = ""
 )
 data class GhAsset(val id: Long, val name: String, val size: Long)
-data class GhRelease(val id: Long, val tag: String, val name: String, val prerelease: Boolean, val date: String, val assets: List<GhAsset>)
-data class GhArtifact(val id: Long, val name: String, val size: Long, val expired: Boolean, val date: String)
-data class GhJob(val id: Long, val name: String, val conclusion: String)
+data class GhRelease(
+    val id: Long, val tag: String, val name: String, val prerelease: Boolean, val date: String,
+    val assets: List<GhAsset>, val htmlUrl: String = ""
+)
+data class GhArtifact(val id: Long, val name: String, val size: Long, val expired: Boolean, val date: String, val branch: String = "")
+data class GhStep(val name: String, val status: String, val conclusion: String)
+data class GhJob(val id: Long, val name: String, val conclusion: String, val status: String = "", val steps: List<GhStep> = emptyList())
+data class GhWorkflow(val id: Long, val name: String, val path: String)
+
+class CancelledException : IOException("Cancelled")
 
 private fun JSONObject.str(k: String): String = if (isNull(k)) "" else optString(k)
+
+internal fun parseRepo(o: JSONObject) = RemoteRepo(
+    o.getString("full_name"), o.str("clone_url"), o.optBoolean("private"), o.str("description"),
+    o.str("html_url"), o.optBoolean("archived"), o.str("default_branch").ifBlank { "main" }
+)
 
 object GitHubApi {
     private const val API = "https://api.github.com"
@@ -26,6 +41,7 @@ object GitHubApi {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15_000
         c.readTimeout = 40_000
+        c.useCaches = false
         c.setRequestProperty("Accept", "application/vnd.github+json")
         c.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
         c.setRequestProperty("User-Agent", "CodeBox-Android")
@@ -56,10 +72,10 @@ object GitHubApi {
     private fun send(method: String, url: String, token: String, json: JSONObject? = null): String {
         val c = open(url, token)
         c.requestMethod = method
-        if (json != null) {
+        if (json != null || method == "POST") { // body-less POSTs (cancel, rerun) need an explicit empty body
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+            c.outputStream.use { it.write((json ?: JSONObject()).toString().toByteArray(Charsets.UTF_8)) }
         }
         return body(c)
     }
@@ -79,7 +95,7 @@ object GitHubApi {
             if (e.message?.contains("422") == true) throw IOException("GitHub could not create '$name' - a repository with that name probably already exists. (${e.message})")
             throw e
         }
-        return RemoteRepo(o.getString("full_name"), o.getString("clone_url"), o.optBoolean("private"), o.str("description"))
+        return parseRepo(o)
     }
 
     /** Permanently deletes a repository on GitHub. Needs the `delete_repo` scope on the token. */
@@ -99,7 +115,7 @@ object GitHubApi {
             val arr = JSONArray(get("$API/user/repos?per_page=100&sort=updated&page=$page", token))
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                all.add(RemoteRepo(o.getString("full_name"), o.getString("clone_url"), o.optBoolean("private"), o.str("description")))
+                all.add(parseRepo(o))
             }
             if (arr.length() < 100) break
         }
@@ -112,7 +128,7 @@ object GitHubApi {
             val o = arr.getJSONObject(i)
             GhRun(
                 o.getLong("id"), o.str("display_title").ifBlank { o.str("name") }, o.str("status"),
-                o.str("conclusion"), o.str("head_branch"), o.str("head_sha").take(7), o.str("created_at")
+                o.str("conclusion"), o.str("head_branch"), o.str("head_sha").take(7), o.str("created_at"), o.str("html_url")
             )
         }
     }
@@ -121,7 +137,11 @@ object GitHubApi {
         val arr = JSONObject(get("$API/repos/$repo/actions/runs/$runId/jobs?per_page=30", token)).getJSONArray("jobs")
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            GhJob(o.getLong("id"), o.str("name"), o.str("conclusion"))
+            val st = o.optJSONArray("steps") ?: JSONArray()
+            GhJob(
+                o.getLong("id"), o.str("name"), o.str("conclusion"), o.str("status"),
+                (0 until st.length()).map { k -> st.getJSONObject(k).let { GhStep(it.str("name"), it.str("status"), it.str("conclusion")) } }
+            )
         }
     }
 
@@ -133,7 +153,8 @@ object GitHubApi {
             GhRelease(
                 o.getLong("id"), o.str("tag_name"), o.str("name"), o.optBoolean("prerelease"),
                 o.str("published_at").ifBlank { o.str("created_at") },
-                (0 until a.length()).map { j -> a.getJSONObject(j).let { GhAsset(it.getLong("id"), it.str("name"), it.optLong("size")) } }
+                (0 until a.length()).map { j -> a.getJSONObject(j).let { GhAsset(it.getLong("id"), it.str("name"), it.optLong("size")) } },
+                o.str("html_url")
             )
         }
     }
@@ -142,40 +163,154 @@ object GitHubApi {
         val arr = JSONObject(get("$API/repos/$repo/actions/artifacts?per_page=30", token)).getJSONArray("artifacts")
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            GhArtifact(o.getLong("id"), o.str("name"), o.optLong("size_in_bytes"), o.optBoolean("expired"), o.str("created_at"))
+            GhArtifact(
+                o.getLong("id"), o.str("name"), o.optLong("size_in_bytes"), o.optBoolean("expired"), o.str("created_at"),
+                o.optJSONObject("workflow_run")?.str("head_branch").orEmpty()
+            )
         }
     }
 
     fun assetPath(repo: String, id: Long) = "repos/$repo/releases/assets/$id"
     fun artifactPath(repo: String, id: Long) = "repos/$repo/actions/artifacts/$id/zip"
 
-    /** Streams a release asset / artifact zip into [out]. GitHub answers with a 302 to a pre-signed URL (no token there). */
-    fun download(token: String, path: String, out: java.io.OutputStream, onBytes: (Long) -> Unit) {
-        var c = open("$API/$path", token)
-        c.setRequestProperty("Accept", "application/octet-stream")
-        c.instanceFollowRedirects = false
-        var code = c.responseCode
-        if (code in 300..399) {
-            val loc = c.getHeaderField("Location") ?: throw IOException("Download redirect missing")
-            c = open(loc, null)
-            c.setRequestProperty("Accept", "*/*")
-            c.readTimeout = 60_000
-            code = c.responseCode
-        }
-        if (code !in 200..299) { body(c); throw IOException("Download failed ($code)") }
-        c.inputStream.use { i ->
-            val buf = ByteArray(64 * 1024)
-            var total = 0L
-            var lastReport = 0L
-            while (true) {
-                val n = i.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-                total += n
-                if (total - lastReport >= 256 * 1024) { lastReport = total; onBytes(total) }
+    /**
+     * Resolves a GitHub download endpoint. GitHub answers with a 302 to a pre-signed URL (no token must be sent there).
+     * Returns the final URL and whether the token is still needed for it.
+     */
+    private fun resolveDownload(token: String, path: String): Pair<String, Boolean> {
+        var url = "$API/$path"
+        var withToken = true
+        for (hop in 1..5) {
+            val c = open(url, if (withToken) token else null)
+            c.setRequestProperty("Accept", if (withToken) "application/octet-stream" else "*/*")
+            c.setRequestProperty("Accept-Encoding", "identity")
+            c.instanceFollowRedirects = false
+            val code = c.responseCode
+            if (code in 300..399) {
+                val loc = c.getHeaderField("Location") ?: throw IOException("Download redirect missing")
+                url = URL(URL(url), loc).toString()
+                withToken = url.startsWith(API)
+                c.disconnect()
+                continue
             }
-            onBytes(total)
+            if (code in 200..299) { c.disconnect(); return url to withToken }
+            body(c)
+            throw IOException("Download failed ($code)")
         }
+        throw IOException("Too many redirects")
+    }
+
+    /**
+     * Downloads [path] into [dest] (a local cache file). Resumes with a Range request after a network error,
+     * retries up to 4 times, reports (done, total) and stops quickly when [cancelled] turns true.
+     * [total] is 0 when the size is unknown.
+     */
+    fun download(
+        token: String, path: String, dest: java.io.File, expectedTotal: Long,
+        cancelled: () -> Boolean, phase: (String) -> Unit, onProgress: (Long, Long) -> Unit
+    ) {
+        dest.delete()
+        var resolved: Pair<String, Boolean>? = null
+        var lastErr: Exception? = null
+        for (attempt in 1..4) {
+            if (cancelled()) throw CancelledException()
+            try {
+                val target = resolved ?: run { phase("Connecting…"); resolveDownload(token, path).also { resolved = it } }
+                val (url, withToken) = target
+                val have = if (dest.exists()) dest.length() else 0L
+                val c = open(url, if (withToken) token else null)
+                c.setRequestProperty("Accept", if (withToken) "application/octet-stream" else "*/*")
+                c.setRequestProperty("Accept-Encoding", "identity")
+                c.readTimeout = 30_000
+                if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
+                val code = c.responseCode
+                if (code == 416 && have > 0 && have == expectedTotal) { c.disconnect(); onProgress(have, have); return }
+                if (code !in 200..299) {
+                    resolved = null // pre-signed links expire: ask GitHub for a fresh one next time
+                    if (code == 416) dest.delete()
+                    body(c)
+                    throw IOException("Download failed ($code)")
+                }
+                val append = code == 206 && have > 0
+                if (!append) dest.delete()
+                val start = if (append) have else 0L
+                val len = c.contentLengthLong
+                val total = if (len > 0) start + len else expectedTotal
+                phase("Downloading…")
+                var done = start
+                var lastReport = 0L
+                java.io.FileOutputStream(dest, append).use { out ->
+                    c.inputStream.use { i ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (cancelled()) { c.disconnect(); throw CancelledException() }
+                            val n = i.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            val now = System.nanoTime()
+                            if (now - lastReport > 150_000_000L) { lastReport = now; onProgress(done, total) }
+                        }
+                    }
+                }
+                if (total > 0 && done < total) throw IOException("Connection closed early ($done of $total bytes)")
+                onProgress(done, if (total > 0) total else done)
+                return
+            } catch (e: CancelledException) {
+                throw e
+            } catch (e: Exception) {
+                lastErr = e
+                if (attempt < 4) { phase("Network problem, retrying ($attempt/3)…"); Thread.sleep(1200L * attempt) }
+            }
+        }
+        throw IOException("Download failed: ${lastErr?.message ?: "network error"}")
+    }
+
+    // ---- repository settings ----
+
+    fun repo(token: String, fullName: String): RemoteRepo = parseRepo(JSONObject(get("$API/repos/$fullName", token)))
+
+    /** Renames / edits / changes visibility. Only the arguments that are not null are sent. */
+    fun updateRepo(
+        token: String, fullName: String, name: String? = null, description: String? = null,
+        isPrivate: Boolean? = null, archived: Boolean? = null
+    ): RemoteRepo {
+        val j = JSONObject()
+        if (name != null) j.put("name", name)
+        if (description != null) j.put("description", description)
+        if (isPrivate != null) j.put("private", isPrivate)
+        if (archived != null) j.put("archived", archived)
+        return parseRepo(JSONObject(send("PATCH", "$API/repos/$fullName", token, j)))
+    }
+
+    // ---- Actions runs ----
+
+    fun rerun(token: String, repo: String, runId: Long, failedOnly: Boolean) {
+        send("POST", "$API/repos/$repo/actions/runs/$runId/" + if (failedOnly) "rerun-failed-jobs" else "rerun", token)
+    }
+
+    fun cancelRun(token: String, repo: String, runId: Long) { send("POST", "$API/repos/$repo/actions/runs/$runId/cancel", token) }
+    fun deleteRun(token: String, repo: String, runId: Long) { send("DELETE", "$API/repos/$repo/actions/runs/$runId", token) }
+
+    fun workflows(token: String, repo: String): List<GhWorkflow> {
+        val arr = JSONObject(get("$API/repos/$repo/actions/workflows?per_page=30", token)).getJSONArray("workflows")
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { it.str("state") == "active" }
+            .map { GhWorkflow(it.getLong("id"), it.str("name"), it.str("path")) }
+    }
+
+    fun dispatch(token: String, repo: String, workflowId: Long, ref: String) {
+        send("POST", "$API/repos/$repo/actions/workflows/$workflowId/dispatches", token, JSONObject().put("ref", ref))
+    }
+
+    // ---- releases / artifacts ----
+
+    fun deleteArtifact(token: String, repo: String, id: Long) { send("DELETE", "$API/repos/$repo/actions/artifacts/$id", token) }
+
+    /** Deletes the release and (best effort) its tag. */
+    fun deleteRelease(token: String, repo: String, id: Long, tag: String) {
+        send("DELETE", "$API/repos/$repo/releases/$id", token)
+        if (tag.isNotBlank()) try { send("DELETE", "$API/repos/$repo/git/refs/tags/$tag", token) } catch (e: IOException) { }
     }
 
     /** Job logs answer with a 302 to a pre-signed URL; follow it manually so the token isn't sent to the storage host. */

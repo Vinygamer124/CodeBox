@@ -75,6 +75,11 @@ class Store(ctx: Context) {
         get() = sp.getBoolean("shared", false)
         set(v) { sp.edit().putBoolean("shared", v).apply() }
 
+    /** JSON copy of the GitHub repository list, shown instantly at start-up while the fresh list loads. */
+    var remoteCache: String
+        get() = sp.getString("remoteCache", "") ?: ""
+        set(v) { sp.edit().putString("remoteCache", v).apply() }
+
     var termuxMode: Boolean
         get() = sp.getBoolean("termuxMode", false)
         set(v) { sp.edit().putBoolean("termuxMode", v).apply() }

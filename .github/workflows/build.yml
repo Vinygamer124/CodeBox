@@ -44,6 +44,9 @@ jobs:
         with:
           name: CodeBox-apk
           path: CodeBox-*.apk
+          # an APK is already compressed: skip re-zipping so the artifact is ready (and downloads) faster
+          compression-level: 0
+          if-no-files-found: error
 
       # Every push to main: one rolling release "latest" that always holds the newest APK.
       - name: Publish rolling release (latest)

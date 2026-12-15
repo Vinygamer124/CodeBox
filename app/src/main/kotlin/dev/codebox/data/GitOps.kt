@@ -25,22 +25,36 @@ import java.util.Locale
 data class Change(val code: String, val path: String)
 data class RepoStatus(val branch: String, val changes: List<Change>, val ahead: Int, val behind: Int, val remote: String)
 
-/** Reports "task 42%" style text, only when the visible text changes. */
-class Progress(private val report: (String) -> Unit) : ProgressMonitor {
+/**
+ * Reports "task 42%" style text (only when the visible text changes), a 0..1 fraction for a progress bar,
+ * and lets the UI cancel the running JGit operation.
+ */
+class Progress(
+    private val onFraction: ((Float?) -> Unit)? = null,
+    private val cancelled: () -> Boolean = { false },
+    private val report: (String) -> Unit
+) : ProgressMonitor {
     private var title = ""
     private var total = 0
     private var done = 0
     private var last = ""
+    private var lastFrac = -1f
     override fun start(totalTasks: Int) {}
     override fun beginTask(t: String?, totalWork: Int) {
-        title = t.orEmpty(); total = totalWork; done = 0; push(title)
+        title = t.orEmpty(); total = totalWork; done = 0; lastFrac = -1f
+        push(title)
+        onFraction?.invoke(if (total > 0) 0f else null)
     }
     override fun update(completed: Int) {
         done += completed
-        if (total > 0) push("$title ${done * 100 / total}%")
+        if (total > 0) {
+            push("$title ${done * 100 / total}%")
+            val f = done.toFloat() / total
+            if (f - lastFrac >= 0.01f || f >= 1f) { lastFrac = f; onFraction?.invoke(f.coerceIn(0f, 1f)) }
+        }
     }
     override fun endTask() {}
-    override fun isCancelled() = false
+    override fun isCancelled() = cancelled()
     private fun push(s: String) { if (s != last) { last = s; report(s) } }
 }
 
@@ -83,6 +97,17 @@ class GitOps(private val store: Store) {
     }
 
     fun originUrl(dir: File): String? = open(dir).use { originOf(it) }
+
+    /** Points `origin` at [url] (used after a repository was renamed on GitHub). */
+    fun setOrigin(dir: File, url: String) {
+        open(dir).use { g ->
+            val cfg = g.repository.config
+            cfg.setString("remote", "origin", "url", url)
+            if (cfg.getString("remote", "origin", "fetch") == null)
+                cfg.setString("remote", "origin", "fetch", "+refs/heads/*:refs/remotes/origin/*")
+            cfg.save()
+        }
+    }
 
     // ---- high level (used by the UI) ----
 

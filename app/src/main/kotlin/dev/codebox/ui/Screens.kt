@@ -24,6 +24,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -98,6 +99,8 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
     var toDelete by remember { mutableStateOf<File?>(null) }
     var newRepoDlg by remember { mutableStateOf(false) }
     var remoteToDelete by remember { mutableStateOf<RemoteRepo?>(null) }
+    var rowMenu by remember { mutableStateOf<String?>(null) }
+    val uriHandler = LocalUriHandler.current
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -126,6 +129,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("On device (${vm.local.size})") })
                 Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("GitHub (${vm.remote.size})") })
             }
+            if (vm.loadingRepos) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (tab == 0) {
                 if (vm.local.isEmpty()) {
                     Text("No repositories on this device yet.\nOpen the GitHub tab and tap Clone.", Modifier.padding(24.dp))
@@ -137,8 +141,20 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                             supportingContent = {
                                 if (f.name in vm.noGit) Text("⚠ No .git data - open to run git init, or delete it here", maxLines = 2)
                             },
-                            trailingContent = { IconButton(onClick = { toDelete = f }) { Icon(Icons.Default.Delete, "Delete") } },
-                            modifier = Modifier.clickable { vm.open(f) }
+                            trailingContent = {
+                                Box {
+                                    IconButton(onClick = { rowMenu = "L" + f.name }) { Icon(Icons.Default.MoreVert, "Actions") }
+                                    DropdownMenu(expanded = rowMenu == "L" + f.name, onDismissRequest = { rowMenu = null }) {
+                                        DropdownMenuItem(text = { Text("Repository settings…") }, onClick = { rowMenu = null; vm.openSettingsFor(f) })
+                                        DropdownMenuItem(
+                                            text = { Text("Open on GitHub") },
+                                            onClick = { rowMenu = null; uriHandler.openUri("https://github.com/" + f.name.replace("__", "/")) }
+                                        )
+                                        DropdownMenuItem(text = { Text("Delete…") }, onClick = { rowMenu = null; toDelete = f })
+                                    }
+                                }
+                            },
+                            modifier = Modifier.animateItem().clickable { vm.open(f) }
                         )
                     }
                 }
@@ -148,7 +164,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                     label = { Text("Search repositories") },
                     modifier = Modifier.fillMaxWidth().padding(12.dp)
                 )
-                val shown = vm.remote.filter { it.fullName.contains(query, ignoreCase = true) }
+                val shown = remember(vm.remote, query) { vm.remote.filter { it.fullName.contains(query, ignoreCase = true) } }
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(shown, key = { it.fullName }) { r ->
                         val dirName = r.fullName.replace("/", "__")
@@ -156,17 +172,29 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                         ListItem(
                             headlineContent = { Text(r.fullName) },
                             supportingContent = {
-                                val d = (if (r.isPrivate) "Private · " else "") + r.description
-                                if (d.isNotBlank()) Text(d, maxLines = 2)
+                                val d = (if (r.isPrivate) "🔒 Private" else "🌐 Public") + (if (r.archived) " · Archived" else "") +
+                                    (if (r.description.isNotBlank()) " · " + r.description else "")
+                                Text(d, maxLines = 2)
                             },
                             trailingContent = {
                                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                     TextButton(onClick = { if (have != null) vm.open(have) else vm.clone(r.cloneUrl, dirName) }) {
                                         Text(if (have != null) "Open" else "Clone")
                                     }
-                                    IconButton(onClick = { remoteToDelete = r }) { Icon(Icons.Default.Delete, "Delete") }
+                                    Box {
+                                        IconButton(onClick = { rowMenu = "R" + r.fullName }) { Icon(Icons.Default.MoreVert, "Actions") }
+                                        DropdownMenu(expanded = rowMenu == "R" + r.fullName, onDismissRequest = { rowMenu = null }) {
+                                            DropdownMenuItem(text = { Text("Rename / visibility…") }, onClick = { rowMenu = null; vm.openSettings(r.fullName) })
+                                            DropdownMenuItem(
+                                                text = { Text("Open on GitHub") },
+                                                onClick = { rowMenu = null; uriHandler.openUri(r.htmlUrl.ifBlank { "https://github.com/" + r.fullName }) }
+                                            )
+                                            DropdownMenuItem(text = { Text("Delete…") }, onClick = { rowMenu = null; remoteToDelete = r })
+                                        }
+                                    }
                                 }
-                            }
+                            },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }

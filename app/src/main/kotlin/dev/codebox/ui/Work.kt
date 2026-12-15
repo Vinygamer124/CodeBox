@@ -3,6 +3,27 @@
 package dev.codebox.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.mutableLongStateOf
+import dev.codebox.data.GhArtifact
+import dev.codebox.data.GhRelease
+import dev.codebox.data.GhRun
+import kotlinx.coroutines.delay
+import java.time.Instant
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -81,12 +102,13 @@ import dev.codebox.data.FileOps
 import java.io.File
 
 @Composable
-fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
+fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState, repo: File) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var switcher by remember { mutableStateOf(false) }
     var termInput by rememberSaveable { mutableStateOf("") }
     val imeOpen = WindowInsets.isImeVisible
-    val repo = vm.current ?: return
+    var topMenu by remember { mutableStateOf(false) }
+    val uri = LocalUriHandler.current
 
     BackHandler {
         when {
@@ -119,6 +141,24 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                             }
                         }
                     }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { topMenu = true }) { Icon(Icons.Default.MoreVert, "Repository menu") }
+                        DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Repository settings…") },
+                                onClick = { topMenu = false; vm.openSettingsFor(repo) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Open on GitHub") },
+                                onClick = {
+                                    topMenu = false
+                                    uri.openUri(vm.remoteFor(repo)?.htmlUrl?.ifBlank { null } ?: ("https://github.com/" + repo.name.replace("__", "/")))
+                                }
+                            )
+                        }
+                    }
                 }
             )
         },
@@ -137,18 +177,36 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
         }
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (tab) {
-                0 -> FilesTab(vm)
-                1 -> GitTab(vm)
-                2 -> TerminalTab(vm)
-                3 -> BuildTab(vm)
-                else -> DownloadsTab(vm)
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    val dir = if (targetState > initialState) 1 else -1
+                    (slideInHorizontally(tween(240)) { it / 6 * dir } + fadeIn(tween(240))) togetherWith
+                        (slideOutHorizontally(tween(240)) { -it / 6 * dir } + fadeOut(tween(160)))
+                },
+                label = "tab"
+            ) { t ->
+                when (t) {
+                    0 -> FilesTab(vm)
+                    1 -> GitTab(vm)
+                    2 -> TerminalTab(vm)
+                    3 -> BuildTab(vm)
+                    else -> DownloadsTab(vm)
+                }
             }
         }
     }
 }
 
 // ------------------------------------------------------------------ Files
+
+private fun changeLabel(code: String): String = when {
+    code == "??" -> "new"
+    code.contains('U') -> "conflict"
+    code.contains('D') -> "deleted"
+    code.contains('A') -> "added"
+    else -> "modified"
+}
 
 @Composable
 fun FilesTab(vm: AppViewModel) {
@@ -164,7 +222,7 @@ fun FilesTab(vm: AppViewModel) {
     val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.importUris(uris)
     }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+    val save = rememberLauncherForActivityResult(CreateTypedDocument()) { uri ->
         val f = exporting
         if (uri != null && f != null) vm.exportTo(f, uri)
     }
@@ -209,64 +267,97 @@ fun FilesTab(vm: AppViewModel) {
                 AssistChip(onClick = { vm.clearClip() }, label = { Text("Clear") })
             }
         }
-        if (vm.entries.isEmpty()) Text("Empty folder", Modifier.padding(24.dp))
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(vm.entries, key = { it.path }) { f ->
-                val isSel = f.path in sel
-                val nested = f.isDirectory && vm.isNestedRepo(f)
-                ListItem(
-                    colors = ListItemDefaults.colors(
-                        containerColor = if (isSel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
-                    ),
-                    leadingContent = {
-                        if (selecting) Checkbox(checked = isSel, onCheckedChange = { vm.toggleSelect(f) })
-                        else Text(if (f.isDirectory) "📁" else "📄", fontSize = 20.sp)
-                    },
-                    headlineContent = { Text(f.name, maxLines = 1) },
-                    supportingContent = {
-                        if (f.isFile) Text(FileOps.humanSize(f.length()))
-                        else if (nested) Text("⚠ separate Git repository inside this project", maxLines = 1)
-                    },
-                    trailingContent = {
-                        if (!selecting) Box {
-                            IconButton(onClick = { menuFor = f }) { Icon(Icons.Default.MoreVert, "Actions") }
-                            DropdownMenu(expanded = menuFor == f, onDismissRequest = { menuFor = null }) {
-                                DropdownMenuItem(text = { Text("Select") }, onClick = { menuFor = null; vm.startSelect(f) })
-                                DropdownMenuItem(text = { Text("Copy") }, onClick = { menuFor = null; vm.clipOne(f, false) })
-                                DropdownMenuItem(text = { Text("Move") }, onClick = { menuFor = null; vm.clipOne(f, true) })
-                                DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = f })
-                                if (f.isFile) DropdownMenuItem(text = { Text("Edit") }, onClick = { menuFor = null; vm.openFile(f) })
-                                DropdownMenuItem(
-                                    text = { Text(if (f.isDirectory) "Export as ZIP" else "Download / export") },
-                                    onClick = {
-                                        menuFor = null; exporting = f
-                                        save.launch(if (f.isDirectory) f.name + ".zip" else f.name)
-                                    }
-                                )
-                                if (f.isFile && f.name.endsWith(".zip", ignoreCase = true))
-                                    DropdownMenuItem(text = { Text("Extract here") }, onClick = { menuFor = null; vm.extract(f) })
-                                if (f.isDirectory)
-                                    DropdownMenuItem(text = { Text("Zip folder") }, onClick = { menuFor = null; vm.zipFolder(f) })
-                                if (nested)
+        val dark = isSystemInDarkTheme()
+        val yellow = if (dark) Color(0xFF4D4300) else Color(0xFFFFF3B0)
+        val yellowText = if (dark) Color(0xFFFFE57F) else Color(0xFF7A5C00)
+        if (vm.changedFiles.isNotEmpty()) {
+            Text(
+                "● ${vm.changedFiles.size} changed file(s) are highlighted in yellow",
+                Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = yellowText
+            )
+        }
+        AnimatedContent(
+            targetState = vm.listing,
+            contentKey = { it.dir.path },
+            transitionSpec = {
+                val deeper = targetState.dir.path.count { c -> c == '/' } >= initialState.dir.path.count { c -> c == '/' }
+                val dir = if (deeper) 1 else -1
+                (slideInHorizontally(tween(260)) { it / 4 * dir } + fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(tween(260)) { -it / 4 * dir } + fadeOut(tween(160)))
+            },
+            label = "folder",
+            modifier = Modifier.fillMaxSize()
+        ) { l ->
+            if (l.loaded && l.items.isEmpty()) Text("Empty folder", Modifier.padding(24.dp))
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(l.items, key = { it.file.path }) { item ->
+                    val f = item.file
+                    val isSel = f.path in sel
+                    val nested = item.nested
+                    val change = vm.changeOf(item)
+                    val target = when {
+                        isSel -> MaterialTheme.colorScheme.secondaryContainer
+                        change != null -> yellow
+                        else -> MaterialTheme.colorScheme.surface
+                    }
+                    val bg by animateColorAsState(target, tween(250), label = "rowBg")
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = bg),
+                        leadingContent = {
+                            if (selecting) Checkbox(checked = isSel, onCheckedChange = { vm.toggleSelect(f) })
+                            else Text(if (item.isDir) "📁" else "📄", fontSize = 20.sp)
+                        },
+                        headlineContent = { Text(f.name, maxLines = 1, color = if (change != null) yellowText else Color.Unspecified) },
+                        supportingContent = {
+                            val parts = mutableListOf<String>()
+                            if (!item.isDir) parts.add(FileOps.humanSize(item.size))
+                            if (change != null) parts.add(if (item.isDir) "contains changes" else changeLabel(change))
+                            if (nested) Text("⚠ separate Git repository inside this project", maxLines = 1)
+                            else if (parts.isNotEmpty()) Text(parts.joinToString(" · "), maxLines = 1)
+                        },
+                        trailingContent = {
+                            if (!selecting) Box {
+                                IconButton(onClick = { menuFor = f }) { Icon(Icons.Default.MoreVert, "Actions") }
+                                DropdownMenu(expanded = menuFor == f, onDismissRequest = { menuFor = null }) {
+                                    DropdownMenuItem(text = { Text("Select") }, onClick = { menuFor = null; vm.startSelect(f) })
+                                    DropdownMenuItem(text = { Text("Copy") }, onClick = { menuFor = null; vm.clipOne(f, false) })
+                                    DropdownMenuItem(text = { Text("Move") }, onClick = { menuFor = null; vm.clipOne(f, true) })
+                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = f })
+                                    if (!item.isDir) DropdownMenuItem(text = { Text("Edit") }, onClick = { menuFor = null; vm.openFile(f) })
                                     DropdownMenuItem(
-                                        text = { Text("Move out as its own repository") },
-                                        onClick = { menuFor = null; vm.promoteNested(f) }
+                                        text = { Text(if (item.isDir) "Export as ZIP" else "Download / export") },
+                                        onClick = {
+                                            menuFor = null; exporting = f
+                                            (if (item.isDir) f.name + ".zip" else f.name).let { n -> save.launch(n to mimeFor(n)) }
+                                        }
                                     )
-                                DropdownMenuItem(text = { Text("Delete") }, onClick = { menuFor = null; deleting = listOf(f) })
-                            }
-                        }
-                    },
-                    modifier = Modifier.combinedClickable(
-                        onClick = {
-                            when {
-                                selecting -> vm.toggleSelect(f)
-                                f.isDirectory -> vm.enter(f)
-                                else -> vm.openFile(f)
+                                    if (!item.isDir && f.name.endsWith(".zip", ignoreCase = true))
+                                        DropdownMenuItem(text = { Text("Extract here") }, onClick = { menuFor = null; vm.extract(f) })
+                                    if (item.isDir)
+                                        DropdownMenuItem(text = { Text("Zip folder") }, onClick = { menuFor = null; vm.zipFolder(f) })
+                                    if (nested)
+                                        DropdownMenuItem(
+                                            text = { Text("Move out as its own repository") },
+                                            onClick = { menuFor = null; vm.promoteNested(f) }
+                                        )
+                                    DropdownMenuItem(text = { Text("Delete") }, onClick = { menuFor = null; deleting = listOf(f) })
+                                }
                             }
                         },
-                        onLongClick = { if (selecting) vm.toggleSelect(f) else vm.startSelect(f) }
+                        modifier = Modifier
+                            .animateItem()
+                            .combinedClickable(
+                                onClick = {
+                                    when {
+                                        selecting -> vm.toggleSelect(f)
+                                        item.isDir -> vm.enter(f)
+                                        else -> vm.openFile(f)
+                                    }
+                                },
+                                onLongClick = { if (selecting) vm.toggleSelect(f) else vm.startSelect(f) }
+                            )
                     )
-                )
+                }
             }
         }
     }
@@ -464,32 +555,88 @@ fun TerminalInputBar(vm: AppViewModel, input: String, onInput: (String) -> Unit)
 @Composable
 fun BuildTab(vm: AppViewModel) {
     var showFull by remember { mutableStateOf(false) }
+    var deleteRun by remember { mutableStateOf<GhRun?>(null) }
     val clipboard = LocalClipboardManager.current
+    val uri = LocalUriHandler.current
     LaunchedEffect(vm.current) { if (vm.runs.isEmpty()) vm.loadRuns() }
+
+    // live updates while a run is queued / in progress: poll every 5 s and tick the elapsed clock every second
+    val anyActive = vm.runs.any { it.status != "completed" }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(anyActive, vm.current) { while (anyActive) { delay(5000); vm.loadRuns(quiet = true) } }
+    LaunchedEffect(anyActive) { while (anyActive) { delay(1000); now = System.currentTimeMillis() } }
+
+    val sel = vm.runs.firstOrNull { it.id == vm.selectedRun }
     val bv = vm.buildView
     val lines = if (bv == null) emptyList() else if (showFull) bv.full else bv.errors
 
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) vm.saveText(uri, lines.joinToString("\n"))
+    val save = rememberLauncherForActivityResult(CreateTypedDocument()) { u ->
+        if (u != null) vm.saveText(u, lines.joinToString("\n"))
     }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("GitHub Actions runs", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            IconButton(onClick = { vm.runWorkflow() }) { Icon(Icons.Default.PlayArrow, "Run workflow") }
             IconButton(onClick = { vm.loadRuns() }) { Icon(Icons.Default.Refresh, "Refresh") }
         }
-        if (vm.runs.isEmpty()) Text("No runs loaded. Push a commit to trigger the workflow, then refresh.", Modifier.padding(16.dp))
+        if (vm.loadingRuns || vm.loadingLog) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (vm.runs.isEmpty() && !vm.loadingRuns) Text("No runs loaded. Push a commit to trigger the workflow, then refresh.", Modifier.padding(16.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(vm.runs, key = { it.id }) { r ->
                 val icon = when {
                     r.status != "completed" -> "⏳"
                     r.conclusion == "success" -> "✅"
+                    r.conclusion == "cancelled" -> "⏹"
                     else -> "❌"
                 }
-                FilterChip(selected = bv?.runId == r.id, onClick = { vm.loadBuild(r) }, label = { Text("$icon ${r.sha} ${r.branch}") })
+                FilterChip(selected = vm.selectedRun == r.id, onClick = { vm.loadBuild(r) }, label = { Text("$icon ${r.sha} ${r.branch}") })
             }
         }
-        if (bv != null) {
+
+        if (sel != null) {
+            // actions for the selected run
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (sel.status != "completed") {
+                    AssistChip(onClick = { vm.runAction(sel, "cancel") }, label = { Text("⏹ Cancel run") })
+                } else {
+                    AssistChip(onClick = { vm.runAction(sel, "rerun") }, label = { Text("↻ Re-run") })
+                    if (sel.conclusion == "failure") AssistChip(onClick = { vm.runAction(sel, "rerunFailed") }, label = { Text("↻ Re-run failed") })
+                }
+                AssistChip(onClick = { if (sel.htmlUrl.isNotBlank()) uri.openUri(sel.htmlUrl) }, label = { Text("↗ GitHub") })
+                AssistChip(onClick = { deleteRun = sel }, label = { Text("🗑 Delete") })
+            }
+        }
+
+        if (sel != null && sel.status != "completed") {
+            // clear progress for a running build: current step, step counter, elapsed time
+            val steps = vm.runJobs.flatMap { it.steps }
+            val done = steps.count { it.status == "completed" }
+            val current = steps.firstOrNull { it.status == "in_progress" }
+            val elapsed = runCatching { (now - Instant.parse(sel.created).toEpochMilli()) / 1000 }.getOrDefault(0L).coerceAtLeast(0L)
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (sel.status == "queued" || steps.isEmpty()) "⏳ Queued — waiting for a runner" else "⚙ Running: ${current?.name ?: "preparing next step"}",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    if (steps.isNotEmpty()) {
+                        val f by animateFloatAsState(done.toFloat() / steps.size, label = "stepProgress")
+                        LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
+                        Text("Step $done of ${steps.size} · ${etaText(elapsed)} elapsed", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("${etaText(elapsed)} elapsed", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("The log appears here automatically when the run finishes.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        if (bv != null && sel != null && sel.status == "completed") {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
@@ -497,7 +644,7 @@ fun BuildTab(vm: AppViewModel) {
                 FilterChip(selected = !showFull, onClick = { showFull = false }, label = { Text("Errors (${bv.errors.size})") })
                 FilterChip(selected = showFull, onClick = { showFull = true }, label = { Text("Full log") })
                 AssistChip(
-                    onClick = { save.launch("build-${bv.runId}-${if (showFull) "full-log" else "errors"}.txt") },
+                    onClick = { save.launch("build-${bv.runId}-${if (showFull) "full-log" else "errors"}.txt" to "text/plain") },
                     enabled = lines.isNotEmpty(), label = { Text("⬇ Download") }
                 )
                 AssistChip(
@@ -512,25 +659,53 @@ fun BuildTab(vm: AppViewModel) {
             )
         }
     }
+
+    deleteRun?.let { r ->
+        ConfirmDialog("Delete this run?", "${r.title} (${r.sha}) and its logs will be removed from GitHub.",
+            onDismiss = { deleteRun = null }) { deleteRun = null; vm.runAction(r, "delete") }
+    }
+    if (vm.workflowChoices.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { vm.workflowChoices = emptyList() },
+            title = { Text("Run which workflow?") },
+            text = {
+                Column {
+                    vm.workflowChoices.forEach { w ->
+                        TextButton(onClick = { vm.dispatchWorkflow(w) }) { Text(w.name) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { vm.workflowChoices = emptyList() }) { Text("Cancel") } }
+        )
+    }
 }
 
 
 // ------------------------------------------------------------------ Downloads (releases + Actions artifacts)
 
-private data class DlTarget(val path: String, val name: String)
-
 @Composable
 fun DownloadsTab(vm: AppViewModel) {
     var artifactsMode by rememberSaveable { mutableStateOf(false) }
-    var target by remember { mutableStateOf<DlTarget?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val t = target
-        if (uri != null && t != null) vm.downloadTo(t.path, t.name, uri)
+    // kept in rememberSaveable: the system file picker can outlive the activity, and the target must survive that
+    var tPath by rememberSaveable { mutableStateOf("") }
+    var tName by rememberSaveable { mutableStateOf("") }
+    var tSize by rememberSaveable { mutableStateOf(0L) }
+    var delRelease by remember { mutableStateOf<GhRelease?>(null) }
+    var delArtifact by remember { mutableStateOf<GhArtifact?>(null) }
+    var menuId by remember { mutableStateOf<Long?>(null) }
+    val uri = LocalUriHandler.current
+    val save = rememberLauncherForActivityResult(CreateTypedDocument()) { u ->
+        if (u != null && tPath.isNotBlank()) vm.downloadTo(tPath, tName, u, tSize)
     }
     LaunchedEffect(vm.current, artifactsMode) {
         if (artifactsMode) { if (vm.artifacts.isEmpty()) vm.loadArtifacts() } else if (vm.releases.isEmpty()) vm.loadReleases()
     }
-    fun start(path: String, name: String) { target = DlTarget(path, name); save.launch(name) }
+    fun start(path: String, name: String, size: Long) {
+        tPath = path; tName = name; tSize = size
+        save.launch(name to mimeFor(name))
+    }
+    val idle = vm.download == null
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -540,37 +715,77 @@ fun DownloadsTab(vm: AppViewModel) {
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { if (artifactsMode) vm.loadArtifacts() else vm.loadReleases() }) { Icon(Icons.Default.Refresh, "Refresh") }
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        if (vm.loadingReleases || vm.loadingArtifacts) LinearProgressIndicator(Modifier.fillMaxWidth())
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp)) {
             if (!artifactsMode) {
-                if (vm.releases.isEmpty()) item { Text("No releases loaded.", Modifier.padding(16.dp)) }
+                if (vm.releases.isEmpty() && !vm.loadingReleases) item { Text("No releases loaded.", Modifier.padding(16.dp)) }
                 vm.releases.forEach { r ->
                     item(key = "r${r.id}") {
-                        Text(
-                            (r.name.ifBlank { r.tag }) + (if (r.prerelease) "  (pre-release)" else "") + "\n" + r.tag + " · " + r.date.take(10),
-                            Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp), style = MaterialTheme.typography.titleSmall
-                        )
-                        if (r.assets.isEmpty()) Text("No files attached", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.padding(start = 16.dp, top = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    (r.name.ifBlank { r.tag }) + (if (r.prerelease) "  (pre-release)" else ""),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(r.tag + " · " + r.date.take(10), style = MaterialTheme.typography.bodySmall)
+                                if (r.assets.isEmpty()) Text("No files attached", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Box {
+                                IconButton(onClick = { menuId = r.id }) { Icon(Icons.Default.MoreVert, "Release actions") }
+                                DropdownMenu(expanded = menuId == r.id, onDismissRequest = { menuId = null }) {
+                                    DropdownMenuItem(text = { Text("Open on GitHub") }, onClick = { menuId = null; if (r.htmlUrl.isNotBlank()) uri.openUri(r.htmlUrl) })
+                                    DropdownMenuItem(text = { Text("Delete release…") }, onClick = { menuId = null; delRelease = r })
+                                }
+                            }
+                        }
                     }
                     items(r.assets, key = { "a${it.id}" }) { a ->
                         ListItem(
                             headlineContent = { Text(a.name, maxLines = 2) },
                             supportingContent = { Text(FileOps.humanSize(a.size)) },
-                            trailingContent = { TextButton(onClick = { vm.assetPath(a)?.let { start(it, a.name) } }) { Text("⬇ Download") } }
+                            trailingContent = {
+                                TextButton(onClick = { vm.assetPath(a)?.let { start(it, a.name, a.size) } }, enabled = idle) { Text("⬇ Download") }
+                            }
                         )
                     }
                 }
             } else {
-                if (vm.artifacts.isEmpty()) item { Text("No artifacts loaded.", Modifier.padding(16.dp)) }
+                if (vm.artifacts.isEmpty() && !vm.loadingArtifacts) item { Text("No artifacts loaded.", Modifier.padding(16.dp)) }
                 items(vm.artifacts, key = { it.id }) { a ->
                     ListItem(
                         headlineContent = { Text(a.name, maxLines = 2) },
-                        supportingContent = { Text(FileOps.humanSize(a.size) + " · " + a.date.take(10) + if (a.expired) " · expired" else "") },
+                        supportingContent = {
+                            Text(
+                                FileOps.humanSize(a.size) + " · " + a.date.take(10) +
+                                    (if (a.branch.isNotBlank()) " · ${a.branch}" else "") + if (a.expired) " · expired" else ""
+                            )
+                        },
                         trailingContent = {
-                            TextButton(onClick = { vm.artifactPath(a)?.let { start(it, a.name + ".zip") } }, enabled = !a.expired) { Text("⬇ Download") }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { vm.artifactPath(a)?.let { start(it, a.name + ".zip", a.size) } },
+                                    enabled = !a.expired && idle
+                                ) { Text("⬇ Download") }
+                                Box {
+                                    IconButton(onClick = { menuId = a.id }) { Icon(Icons.Default.MoreVert, "Artifact actions") }
+                                    DropdownMenu(expanded = menuId == a.id, onDismissRequest = { menuId = null }) {
+                                        DropdownMenuItem(text = { Text("Delete artifact…") }, onClick = { menuId = null; delArtifact = a })
+                                    }
+                                }
+                            }
                         }
                     )
                 }
             }
         }
+    }
+
+    delRelease?.let { r ->
+        ConfirmDialog("Delete release?", "${r.name.ifBlank { r.tag }} and its tag \"${r.tag}\" will be deleted from GitHub. This cannot be undone.",
+            onDismiss = { delRelease = null }) { delRelease = null; vm.deleteRelease(r) }
+    }
+    delArtifact?.let { a ->
+        ConfirmDialog("Delete artifact?", "${a.name} will be deleted from GitHub. This cannot be undone.",
+            onDismiss = { delArtifact = null }) { delArtifact = null; vm.deleteArtifact(a) }
     }
 }

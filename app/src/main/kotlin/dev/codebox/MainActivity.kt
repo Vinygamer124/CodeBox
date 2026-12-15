@@ -1,6 +1,19 @@
 package dev.codebox
 
 import android.os.Bundle
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.Alignment
+import dev.codebox.ui.DownloadCard
+import dev.codebox.ui.RepoSettingsDialog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,18 +88,59 @@ fun Root(vm: AppViewModel = viewModel()) {
         }
     }
     Box {
-        when (vm.screen) {
-            Screen.LOGIN -> LoginScreen(vm, snackbar)
-            Screen.HOME -> HomeScreen(vm, snackbar)
-            Screen.WORK -> WorkScreen(vm, snackbar)
+        val cur = vm.current
+        // WORK without an open repository is only a transient state while closing/renaming: treat it as HOME
+        val key = when {
+            vm.screen == Screen.WORK && cur != null -> ScreenKey(Screen.WORK, cur.path)
+            vm.screen == Screen.WORK -> ScreenKey(Screen.HOME, null)
+            else -> ScreenKey(vm.screen, null)
         }
-        val f = vm.editing
-        if (vm.screen == Screen.WORK && f != null) EditorScreen(vm, f)
+        AnimatedContent(
+            targetState = key,
+            transitionSpec = {
+                val forward = targetState.screen.ordinal > initialState.screen.ordinal ||
+                    (targetState.screen == initialState.screen && targetState.repo != initialState.repo)
+                if (forward) {
+                    (slideInHorizontally(tween(300)) { it / 3 } + fadeIn(tween(300))) togetherWith
+                        (slideOutHorizontally(tween(300)) { -it / 5 } + fadeOut(tween(220)))
+                } else {
+                    (slideInHorizontally(tween(300)) { -it / 5 } + fadeIn(tween(300))) togetherWith
+                        (slideOutHorizontally(tween(300)) { it / 3 } + fadeOut(tween(220)))
+                }
+            },
+            label = "screen"
+        ) { k ->
+            when (k.screen) {
+                Screen.LOGIN -> LoginScreen(vm, snackbar)
+                Screen.HOME -> HomeScreen(vm, snackbar)
+                Screen.WORK -> k.repo?.let { WorkScreen(vm, snackbar, File(it)) }
+            }
+        }
+        AnimatedContent(
+            targetState = if (vm.screen == Screen.WORK) vm.editing else null,
+            transitionSpec = {
+                if (targetState != null) {
+                    (slideInVertically(tween(280)) { it / 8 } + fadeIn(tween(280))) togetherWith fadeOut(tween(120))
+                } else {
+                    fadeIn(tween(1)) togetherWith (slideOutVertically(tween(240)) { it / 8 } + fadeOut(tween(240)))
+                }
+            },
+            label = "editor"
+        ) { file -> if (file != null) EditorScreen(vm, file) }
         if (vm.termuxDialog) TermuxSetupDialog(vm)
         if (vm.storageDialog) StorageDialog(vm)
-        vm.busy?.let { BusyOverlay(it) }
+        vm.repoSettings?.let { RepoSettingsDialog(vm, it) }
+        vm.download?.let {
+            DownloadCard(
+                it, vm::cancelDownload,
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 84.dp)
+            )
+        }
+        vm.busy?.let { BusyOverlay(it, vm.busyProgress, if (vm.busyCancellable) vm::cancelBusy else null) }
     }
 }
+
+private data class ScreenKey(val screen: Screen, val repo: String?)
 
 @Composable
 fun CrashScreen(text: String, onContinue: () -> Unit) {
