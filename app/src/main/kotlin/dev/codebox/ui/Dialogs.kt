@@ -280,3 +280,71 @@ fun RepoSettingsDialog(vm: AppViewModel, repo: RemoteRepo) {
         ) { confirmPublic = false; save() }
     }
 }
+
+
+/** Turn the embedded MCP server on and get the URL to paste into Claude (Customize > Connectors > Add custom). */
+@Composable
+fun McpDialog(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var tick by remember { mutableIntStateOf(0) }
+    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+    var on by remember { mutableStateOf(vm.store.mcpEnabled) }
+    var tunnel by remember { mutableStateOf("") }
+    val token = if (tick >= 0) vm.store.mcpToken else ""
+    val port = vm.store.mcpPort
+    val host = tunnel.trim().trimEnd('/').removePrefix("https://").removePrefix("http://").substringBefore('/')
+    val url = if (host.isEmpty() || token.isEmpty()) "" else "https://$host/$token/mcp"
+    val cmd = "pkg install -y cloudflared && cloudflared tunnel --url http://127.0.0.1:$port"
+
+    AlertDialog(
+        onDismissRequest = { vm.mcpDialog = false },
+        title = { Text("Claude connector") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Runs an MCP server inside CodeBox so Claude can list, read, create and edit files in your " +
+                        "repositories and run git. Only reachable through the tunnel URL below.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = on, onCheckedChange = {
+                        on = it
+                        if (it) {
+                            if (!dev.codebox.data.McpService.hasNotificationPermission(ctx) && Build.VERSION.SDK_INT >= 33)
+                                askNotif.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            dev.codebox.data.McpService.start(ctx)
+                        } else dev.codebox.data.McpService.stop(ctx)
+                        tick++
+                    })
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (on) "Server ON (127.0.0.1:$port)" else "Server OFF")
+                }
+                dev.codebox.data.McpService.lastError?.let { Text("Error: $it", color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                Text("1. In Termux run (once cloudflared is installed it prints https://….trycloudflare.com):", style = MaterialTheme.typography.titleSmall)
+                Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(cmd)) }, modifier = Modifier.fillMaxWidth()) { Text("Copy Termux command") }
+                Text("2. Paste the tunnel address:", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = tunnel, onValueChange = { tunnel = it }, singleLine = true,
+                    placeholder = { Text("https://xxxx.trycloudflare.com") }, modifier = Modifier.fillMaxWidth()
+                )
+                Text("3. Add this URL in Claude: Customize > Connectors > Add > Custom (Web). Leave OAuth empty.", style = MaterialTheme.typography.titleSmall)
+                if (url.isNotEmpty()) {
+                    Text(url, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(url)) }, modifier = Modifier.fillMaxWidth()) { Text("Copy connector URL") }
+                }
+                Text(
+                    "The URL contains a secret key: anyone who has it can edit your repositories. " +
+                        "A quick tunnel gets a new address every time it restarts.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedButton(
+                    onClick = { vm.store.mcpToken = dev.codebox.data.McpService.newToken(); if (on) dev.codebox.data.McpService.start(ctx); tick++ },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Generate new secret key") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.mcpDialog = false }) { Text("Close") } }
+    )
+}

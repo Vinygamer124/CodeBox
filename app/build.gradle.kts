@@ -12,8 +12,8 @@ android {
         applicationId = "dev.codebox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
     }
 
     // One fixed signing key for EVERY build (local and GitHub Actions). Before, each CI run generated a new random

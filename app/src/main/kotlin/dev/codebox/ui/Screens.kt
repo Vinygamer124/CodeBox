@@ -116,6 +116,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                             DropdownMenuItem(text = { Text("Clone from URL") }, onClick = { menu = false; cloneDlg = true })
                             DropdownMenuItem(text = { Text("Git identity") }, onClick = { menu = false; identityDlg = true })
                             DropdownMenuItem(text = { Text("Storage location") }, onClick = { menu = false; vm.storageDialog = true })
+                            DropdownMenuItem(text = { Text("Claude connector") }, onClick = { menu = false; vm.mcpDialog = true })
                             DropdownMenuItem(text = { Text("Termux setup") }, onClick = { menu = false; vm.termuxDialog = true })
                             DropdownMenuItem(text = { Text("Sign out (${vm.userName})") }, onClick = { menu = false; vm.logout() })
                         }

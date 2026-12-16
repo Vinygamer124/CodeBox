@@ -80,6 +80,19 @@ class Store(ctx: Context) {
         get() = sp.getString("remoteCache", "") ?: ""
         set(v) { sp.edit().putString("remoteCache", v).apply() }
 
+    /** Claude connector (embedded MCP server). The token is part of the connector URL, so it is stored encrypted. */
+    var mcpEnabled: Boolean
+        get() = sp.getBoolean("mcpEnabled", false)
+        set(v) { sp.edit().putBoolean("mcpEnabled", v).apply() }
+
+    var mcpPort: Int
+        get() = sp.getInt("mcpPort", 8765)
+        set(v) { sp.edit().putInt("mcpPort", v).apply() }
+
+    var mcpToken: String
+        get() = sp.getString("mcpToken", null)?.let { Secure.decrypt(it) } ?: ""
+        set(v) { sp.edit().putString("mcpToken", Secure.encrypt(v)).apply() }
+
     var termuxMode: Boolean
         get() = sp.getBoolean("termuxMode", false)
         set(v) { sp.edit().putBoolean("termuxMode", v).apply() }

@@ -2,6 +2,9 @@
 
 Pocket workspace for GitHub on Android: clone, edit, commit, push, run shell commands, read build logs.
 
+## What's new in 1.4
+- **Claude connector** (Home > menu > *Claude connector*): an MCP server built into CodeBox, so Claude (claude.ai, any plan with custom connectors) can list, read, create, edit, move, delete and search files, run shell commands and use git (status, diff, commit, pull, push, branches) in your repositories. No Claude Code needed. See `CLAUDE_CONNECTOR.md`.
+
 ## What's new in 1.2
 - **Downloads tab**: download release files and GitHub Actions artifacts to any folder you pick, with a live progress card (percent, speed, time left), automatic resume after network errors and a Cancel button. Releases and artifacts can also be deleted from here.
 - **Repository settings** (⋮ menu in a repository, or on a repository row): rename (the local folder and `origin` follow), switch private ⇄ public, edit the description, archive, open on GitHub.

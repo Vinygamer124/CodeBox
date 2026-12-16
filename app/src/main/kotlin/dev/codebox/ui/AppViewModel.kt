@@ -101,6 +101,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // dialogs shared by several screens
     var termuxDialog by mutableStateOf(false)
     var storageDialog by mutableStateOf(false)
+    var mcpDialog by mutableStateOf(false)
     var termuxTest by mutableStateOf<String?>(null)
     var termuxMode by mutableStateOf(store.termuxMode)
 
