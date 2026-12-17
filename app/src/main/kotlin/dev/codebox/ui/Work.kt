@@ -52,6 +52,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
@@ -168,8 +174,8 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState, repo: File) {
                 // Bàn phím đang mở ở tab Terminal thì ẩn thanh điều hướng cho rộng chỗ gõ
                 if (!(tab == 2 && imeOpen)) {
                     NavigationBar {
-                        listOf("Files" to "📁", "Git" to "🌿", "Terminal" to "⌨️", "Build" to "🛠️", "Downloads" to "⬇️").forEachIndexed { i, (label, emoji) ->
-                            NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(emoji) }, label = { Text(label) })
+                        listOf("Files" to Icons.Default.List, "Git" to Icons.Default.Share, "Terminal" to Icons.Default.Create, "Build" to Icons.Default.Build, "Downloads" to Icons.Default.ArrowDropDown).forEachIndexed { i, (label, vec) ->
+                            NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(vec, label) }, label = { Text(label) })
                         }
                     }
                 }
@@ -238,7 +244,7 @@ fun FilesTab(vm: AppViewModel) {
                 AssistChip(onClick = { vm.copySelected(false) }, label = { Text("Copy") })
                 AssistChip(onClick = { vm.copySelected(true) }, label = { Text("Move") })
                 AssistChip(onClick = { deleting = vm.selectedFiles() }, label = { Text("Delete") })
-                AssistChip(onClick = { vm.clearSelection() }, label = { Text("✕ Cancel") })
+                AssistChip(onClick = { vm.clearSelection() }, label = { Text("Cancel") })
             }
         } else {
             // Breadcrumb always starts with the repository itself, so the project root is never confused with a sub-folder.
@@ -250,7 +256,7 @@ fun FilesTab(vm: AppViewModel) {
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, label = { Text("⬆ Upload") })
+                AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, label = { Text("Upload") })
                 AssistChip(onClick = { newDlg = false }, label = { Text("＋ File") })
                 AssistChip(onClick = { newDlg = true }, label = { Text("＋ Folder") })
                 AssistChip(onClick = { vm.refreshFiles(); vm.refreshStatus() }, label = { Text("⟳ Refresh") })
@@ -262,7 +268,7 @@ fun FilesTab(vm: AppViewModel) {
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("📋 ${c.files.size} item(s) to ${if (c.move) "move" else "copy"}", fontSize = 13.sp)
+                Text("${c.files.size} item(s) to ${if (c.move) "move" else "copy"}", fontSize = 13.sp)
                 AssistChip(onClick = { vm.paste() }, label = { Text(if (c.move) "Move here" else "Paste here") })
                 AssistChip(onClick = { vm.clearClip() }, label = { Text("Clear") })
             }
@@ -305,14 +311,14 @@ fun FilesTab(vm: AppViewModel) {
                         colors = ListItemDefaults.colors(containerColor = bg),
                         leadingContent = {
                             if (selecting) Checkbox(checked = isSel, onCheckedChange = { vm.toggleSelect(f) })
-                            else Text(if (item.isDir) "📁" else "📄", fontSize = 20.sp)
+                            else Icon(if (item.isDir) Icons.Default.List else Icons.Default.Menu, null)
                         },
                         headlineContent = { Text(f.name, maxLines = 1, color = if (change != null) yellowText else Color.Unspecified) },
                         supportingContent = {
                             val parts = mutableListOf<String>()
                             if (!item.isDir) parts.add(FileOps.humanSize(item.size))
                             if (change != null) parts.add(if (item.isDir) "contains changes" else changeLabel(change))
-                            if (nested) Text("⚠ separate Git repository inside this project", maxLines = 1)
+                            if (nested) Text("Separate Git repository inside this project", maxLines = 1)
                             else if (parts.isNotEmpty()) Text(parts.joinToString(" · "), maxLines = 1)
                         },
                         trailingContent = {
@@ -395,7 +401,7 @@ fun GitTab(vm: AppViewModel) {
         if (vm.gitMissing) item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("⚠ This folder has no .git data (it was probably removed with rm).", style = MaterialTheme.typography.titleSmall)
+                    Text("This folder has no .git data (it was probably removed with rm).", style = MaterialTheme.typography.titleSmall)
                     Text("Run git init to start a new repository here, or go back to Home and delete this folder.", style = MaterialTheme.typography.bodySmall)
                     Button(onClick = { vm.initRepo() }) { Text("git init") }
                 }
@@ -406,7 +412,7 @@ fun GitTab(vm: AppViewModel) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box {
-                            AssistChip(onClick = { vm.loadBranches(); branchMenu = true }, label = { Text("⎇ ${st?.branch ?: "…"} ▾") })
+                            AssistChip(onClick = { vm.loadBranches(); branchMenu = true }, label = { Text("${st?.branch ?: "…"} ▾") })
                             DropdownMenu(expanded = branchMenu, onDismissRequest = { branchMenu = false }) {
                                 vm.branches.forEach { b ->
                                     DropdownMenuItem(text = { Text(b) }, onClick = { branchMenu = false; vm.switchBranch(b) })
@@ -481,7 +487,7 @@ fun TerminalTab(vm: AppViewModel) {
         ) {
             FilterChip(selected = !vm.termuxMode, onClick = { vm.switchTermux(false) }, label = { Text("CodeBox shell") })
             FilterChip(selected = vm.termuxMode, onClick = { vm.switchTermux(true) }, label = { Text("Termux") })
-            AssistChip(onClick = { vm.termuxDialog = true }, label = { Text("⚙ Termux setup") })
+            AssistChip(onClick = { vm.termuxDialog = true }, label = { Text("Termux setup") })
         }
         // One SelectionContainer PER line (not around the LazyColumn): selecting across a scrolling lazy list crashes Compose.
         LazyColumn(
@@ -585,12 +591,12 @@ fun BuildTab(vm: AppViewModel) {
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(vm.runs, key = { it.id }) { r ->
                 val icon = when {
-                    r.status != "completed" -> "⏳"
-                    r.conclusion == "success" -> "✅"
-                    r.conclusion == "cancelled" -> "⏹"
-                    else -> "❌"
+                    r.status != "completed" -> "Running"
+                    r.conclusion == "success" -> "OK"
+                    r.conclusion == "cancelled" -> "Cancelled"
+                    else -> "Failed"
                 }
-                FilterChip(selected = vm.selectedRun == r.id, onClick = { vm.loadBuild(r) }, label = { Text("$icon ${r.sha} ${r.branch}") })
+                FilterChip(selected = vm.selectedRun == r.id, onClick = { vm.loadBuild(r) }, label = { Text("${r.sha} ${r.branch} · $icon") })
             }
         }
 
@@ -601,13 +607,13 @@ fun BuildTab(vm: AppViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
             ) {
                 if (sel.status != "completed") {
-                    AssistChip(onClick = { vm.runAction(sel, "cancel") }, label = { Text("⏹ Cancel run") })
+                    AssistChip(onClick = { vm.runAction(sel, "cancel") }, label = { Text("Cancel run") })
                 } else {
                     AssistChip(onClick = { vm.runAction(sel, "rerun") }, label = { Text("↻ Re-run") })
                     if (sel.conclusion == "failure") AssistChip(onClick = { vm.runAction(sel, "rerunFailed") }, label = { Text("↻ Re-run failed") })
                 }
                 AssistChip(onClick = { if (sel.htmlUrl.isNotBlank()) uri.openUri(sel.htmlUrl) }, label = { Text("↗ GitHub") })
-                AssistChip(onClick = { deleteRun = sel }, label = { Text("🗑 Delete") })
+                AssistChip(onClick = { deleteRun = sel }, label = { Text("Delete") })
             }
         }
 
@@ -620,7 +626,7 @@ fun BuildTab(vm: AppViewModel) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        if (sel.status == "queued" || steps.isEmpty()) "⏳ Queued — waiting for a runner" else "⚙ Running: ${current?.name ?: "preparing next step"}",
+                        if (sel.status == "queued" || steps.isEmpty()) "Queued — waiting for a runner" else "Running: ${current?.name ?: "preparing next step"}",
                         style = MaterialTheme.typography.titleSmall
                     )
                     if (steps.isNotEmpty()) {
@@ -645,7 +651,7 @@ fun BuildTab(vm: AppViewModel) {
                 FilterChip(selected = showFull, onClick = { showFull = true }, label = { Text("Full log") })
                 AssistChip(
                     onClick = { save.launch("build-${bv.runId}-${if (showFull) "full-log" else "errors"}.txt" to "text/plain") },
-                    enabled = lines.isNotEmpty(), label = { Text("⬇ Download") }
+                    enabled = lines.isNotEmpty(), label = { Text("Download") }
                 )
                 AssistChip(
                     onClick = { clipboard.setText(AnnotatedString(lines.joinToString("\n"))); vm.snack = "Copied ${lines.size} line(s)" },
@@ -679,6 +685,7 @@ fun BuildTab(vm: AppViewModel) {
             dismissButton = { TextButton(onClick = { vm.workflowChoices = emptyList() }) { Text("Cancel") } }
         )
     }
+    vm.workflowForm?.let { WorkflowRunDialog(vm, it) }
 }
 
 
@@ -744,7 +751,7 @@ fun DownloadsTab(vm: AppViewModel) {
                             headlineContent = { Text(a.name, maxLines = 2) },
                             supportingContent = { Text(FileOps.humanSize(a.size)) },
                             trailingContent = {
-                                TextButton(onClick = { vm.assetPath(a)?.let { start(it, a.name, a.size) } }, enabled = idle) { Text("⬇ Download") }
+                                TextButton(onClick = { vm.assetPath(a)?.let { start(it, a.name, a.size) } }, enabled = idle) { Text("Download") }
                             }
                         )
                     }
@@ -765,7 +772,7 @@ fun DownloadsTab(vm: AppViewModel) {
                                 TextButton(
                                     onClick = { vm.artifactPath(a)?.let { start(it, a.name + ".zip", a.size) } },
                                     enabled = !a.expired && idle
-                                ) { Text("⬇ Download") }
+                                ) { Text("Download") }
                                 Box {
                                     IconButton(onClick = { menuId = a.id }) { Icon(Icons.Default.MoreVert, "Artifact actions") }
                                     DropdownMenu(expanded = menuId == a.id, onDismissRequest = { menuId = null }) {

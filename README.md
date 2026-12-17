@@ -3,7 +3,9 @@
 Pocket workspace for GitHub on Android: clone, edit, commit, push, run shell commands, read build logs.
 
 ## What's new in 1.4
-- **Claude connector** (Home > menu > *Claude connector*): an MCP server built into CodeBox, so Claude (claude.ai, any plan with custom connectors) can list, read, create, edit, move, delete and search files, run shell commands and use git (status, diff, commit, pull, push, branches) in your repositories. No Claude Code needed. See `CLAUDE_CONNECTOR.md`.
+- **Big files (> 100 MB) are split automatically.** Import them from the Files tab (or drop them into the work tree): CodeBox cuts each one into balanced pieces below 90 MB (`.codebox-chunks/<hash>/0001.part ...`) straight from the picker stream, with SHA-256 per piece and per file, and writes one manifest `.codebox-chunks/<hash>.json` (the name is a hash, so manifests never collide). One manifest lists every big file of the same import.
+- **Push / Sync upload the pieces one by one** (a commit + push per piece, each marked `[skip ci]`, automatic retry, resumes after an interruption). Last, the manifest and the workflow `.github/workflows/codebox-merge-chunks.yml` are pushed; that push starts the workflow, which joins the pieces, verifies the checksums and publishes each file as an asset of the release `merged-<hash>` (download it in the Downloads tab). A release file can be 2 GB at most. The token needs the `workflow` scope the first time the workflow file is created.
+- **Run workflow now asks first**: the ▶ button on the Build tab opens a form with the branch and every `workflow_dispatch` input of the workflow (text, number, true/false switch, choice list, required fields) before anything starts. Workflows without `workflow_dispatch` are reported instead of failing with a 422.
 
 ## What's new in 1.2
 - **Downloads tab**: download release files and GitHub Actions artifacts to any folder you pick, with a live progress card (percent, speed, time left), automatic resume after network errors and a Cancel button. Releases and artifacts can also be deleted from here.

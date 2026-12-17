@@ -52,7 +52,6 @@ import dev.codebox.ui.EditorScreen
 import dev.codebox.ui.HomeScreen
 import dev.codebox.ui.LoginScreen
 import dev.codebox.ui.StorageDialog
-import dev.codebox.ui.McpDialog
 import dev.codebox.ui.TermuxSetupDialog
 import dev.codebox.ui.Screen
 import dev.codebox.ui.WorkScreen
@@ -61,8 +60,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Bring the Claude connector back after the app was killed.
-        try { if (dev.codebox.data.Store(this).mcpEnabled) dev.codebox.data.McpService.start(this) } catch (_: Throwable) { }
         // If the previous run crashed, show the stack trace first instead of crashing again.
         val crashFile = File(filesDir, "crash.txt")
         val crash: String? = try { if (crashFile.exists()) crashFile.readText() else null } catch (e: Throwable) { null }
@@ -132,7 +129,6 @@ fun Root(vm: AppViewModel = viewModel()) {
         ) { file -> if (file != null) EditorScreen(vm, file) }
         if (vm.termuxDialog) TermuxSetupDialog(vm)
         if (vm.storageDialog) StorageDialog(vm)
-        if (vm.mcpDialog) McpDialog(vm)
         vm.repoSettings?.let { RepoSettingsDialog(vm, it) }
         vm.download?.let {
             DownloadCard(

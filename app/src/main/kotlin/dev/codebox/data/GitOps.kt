@@ -15,6 +15,7 @@ import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.URIish
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -170,8 +171,26 @@ class GitOps(private val store: Store) {
     }
 
     private fun stageAll(g: Git) {
-        g.add().addFilepattern(".").call()
-        g.add().addFilepattern(".").setUpdate(true).call() // picks up deletions
+        if (!File(g.repository.workTree, Chunker.DIR).exists()) {
+            g.add().addFilepattern(".").call()
+            g.add().addFilepattern(".").setUpdate(true).call() // picks up deletions
+            return
+        }
+        // Chunk files are uploaded one by one by pushPending(), never together with a normal commit.
+        val skip = Chunker.DIR + "/"
+        val s = g.status().call()
+        val add = (s.untracked + s.modified + s.conflicting).filter { !it.startsWith(skip) }
+        if (add.isNotEmpty()) {
+            val c = g.add()
+            add.forEach { c.addFilepattern(it) }
+            c.call()
+        }
+        val gone = s.missing.filter { !it.startsWith(skip) }
+        if (gone.isNotEmpty()) {
+            val c = g.add().setUpdate(true)
+            gone.forEach { c.addFilepattern(it) }
+            c.call()
+        }
     }
 
     private fun doCommit(g: Git, msg: String): String {
@@ -181,7 +200,14 @@ class GitOps(private val store: Store) {
 
     fun commitAll(dir: File, msg: String): String = open(dir).use { g ->
         stageAll(g)
-        if (g.status().call().isClean) "Nothing to commit" else doCommit(g, msg)
+        val s = g.status().call()
+        when {
+            s.isClean -> "Nothing to commit"
+            File(g.repository.workTree, Chunker.DIR).exists() &&
+                s.added.isEmpty() && s.changed.isEmpty() && s.removed.isEmpty() && s.conflicting.isEmpty() ->
+                "Nothing to commit (chunk files are uploaded by Push / Sync)"
+            else -> doCommit(g, msg)
+        }
     }
 
     private fun pullG(g: Git, pm: ProgressMonitor): String {
@@ -258,6 +284,142 @@ class GitOps(private val store: Store) {
     }
 
     fun push(dir: File, pm: ProgressMonitor = NullProgressMonitor.INSTANCE) = open(dir).use { pushG(it, pm) }
+
+    // ---- big files: chunks are pushed one by one, then the manifest + merge workflow ----
+
+    private fun headHas(repo: Repository, rel: String): Boolean = runCatching { repo.resolve("HEAD:$rel") }.getOrNull() != null
+
+    /** Manifests in .codebox-chunks that are not committed yet = uploads that still have to be pushed. */
+    private fun pendingIn(g: Git): List<File> {
+        val d = File(g.repository.workTree, Chunker.DIR)
+        return d.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
+            .filter { !headHas(g.repository, "${Chunker.DIR}/${it.name}") }
+            .sortedBy { it.name }
+    }
+
+    /** Untracked files bigger than [Chunker.LIMIT] (GitHub would refuse them). */
+    fun bigUntracked(dir: File): List<String> = open(dir).use { g ->
+        val wt = g.repository.workTree
+        g.status().call().untracked.filter { !it.startsWith(Chunker.DIR + "/") && File(wt, it).length() > Chunker.LIMIT }.sorted()
+    }
+
+    /** Adds [paths] to .git/info/exclude so a big file that was split is no longer staged by Commit / Sync. */
+    fun exclude(dir: File, paths: List<String>) {
+        open(dir).use { g ->
+            val f = File(g.repository.directory, "info/exclude")
+            f.parentFile?.mkdirs()
+            val text = if (f.exists()) f.readText() else ""
+            val have = text.lines().toSet()
+            val lines = paths.map {
+                "/" + it.replace("\\", "\\\\").replace("[", "\\[").replace("*", "\\*").replace("?", "\\?").replace(" ", "\\ ")
+            }.filter { it !in have }
+            if (lines.isNotEmpty()) f.appendText((if (text.isNotEmpty() && !text.endsWith("\n")) "\n" else "") + lines.joinToString("\n") + "\n")
+        }
+    }
+
+    private fun pushQuiet(g: Git, pm: ProgressMonitor, creds: CredentialsProvider?, full: String) {
+        var last: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                val results = g.push().setRemote("origin").setRefSpecs(RefSpec("$full:$full"))
+                    .setCredentialsProvider(creds).setProgressMonitor(pm).call()
+                val bad = results.flatMap { it.remoteUpdates }
+                    .filter { it.status != RemoteRefUpdate.Status.OK && it.status != RemoteRefUpdate.Status.UP_TO_DATE }
+                if (bad.isNotEmpty()) {
+                    throw IOException("Push rejected: " + bad.joinToString { "${it.remoteName}: ${it.status}${it.message?.let { m -> " ($m)" } ?: ""}" })
+                }
+                return
+            } catch (e: org.eclipse.jgit.api.errors.TransportException) {
+                if (pm.isCancelled) throw CancelledException()
+                last = e
+                if (attempt < 3) Thread.sleep(2000L * attempt) // flaky mobile network: try again
+            }
+        }
+        throw IOException("Push failed after 3 tries: ${last?.message}")
+    }
+
+    /**
+     * Uploads every split file that is waiting: each piece is committed and pushed on its own (so one push never
+     * carries more than ~90 MB and an interrupted upload resumes where it stopped), then the manifest(s) and the
+     * merge workflow are pushed last - that final push starts the workflow on GitHub.
+     * [step] reports (text, 0..1) for the progress overlay. Returns "" when nothing is waiting.
+     */
+    fun pushPending(
+        dir: File, pm: ProgressMonitor, workflowYaml: String,
+        step: (String, Float?) -> Unit, cancelled: () -> Boolean
+    ): String = open(dir).use { g -> pushPendingG(g, pm, workflowYaml, step, cancelled) }
+
+    private fun pushPendingG(
+        g: Git, pm: ProgressMonitor, workflowYaml: String,
+        step: (String, Float?) -> Unit, cancelled: () -> Boolean
+    ): String {
+        val manifests = pendingIn(g)
+        if (manifests.isEmpty()) return ""
+        val repo = g.repository
+        val wt = repo.workTree
+        val full = repo.fullBranch.orEmpty()
+        if (!full.startsWith("refs/heads/")) throw IOException("Push rejected: HEAD is detached. Checkout a branch first.")
+        val creds = credsFor(originOf(g))
+
+        val rels = ArrayList<String>()
+        var fileCount = 0
+        for (m in manifests) {
+            val files = JSONObject(m.readText()).getJSONArray("files")
+            for (i in 0 until files.length()) {
+                val f = files.getJSONObject(i)
+                fileCount++
+                val chunks = f.getJSONArray("chunks")
+                for (k in 0 until chunks.length()) rels.add(f.getString("dir") + "/" + chunks.getJSONObject(k).getString("name"))
+            }
+        }
+
+        val total = rels.size + 1
+        var uploaded = 0
+        for ((i, rel) in rels.withIndex()) {
+            if (cancelled()) throw CancelledException()
+            step("Uploading chunk ${i + 1}/${rels.size}", i.toFloat() / total)
+            if (!File(wt, rel).isFile) throw IOException("Chunk file $rel is missing - import the big file again")
+            if (headHas(repo, rel)) continue // committed by an earlier, interrupted run
+            g.add().addFilepattern(rel).call()
+            // [skip ci]: do not start a build for every single piece; the last push (manifest) triggers the real runs.
+            g.commit().setOnly(rel).setMessage("Upload chunk ${i + 1}/${rels.size}: ${rel.substringAfterLast('/')} [skip ci]")
+                .setAuthor(ident()).setCommitter(ident()).call()
+            pushQuiet(g, pm, creds, full)
+            uploaded++
+        }
+
+        step("Pushing manifest and merge workflow", rels.size.toFloat() / total)
+        val paths = ArrayList<String>()
+        manifests.forEach { paths.add("${Chunker.DIR}/${it.name}") }
+        val wf = File(wt, Chunker.WORKFLOW)
+        var wroteWorkflow = false
+        if (Chunker.workflowNeedsWrite(if (wf.isFile) wf.readText() else null, workflowYaml)) {
+            wf.parentFile?.mkdirs()
+            wf.writeText(workflowYaml)
+            paths.add(Chunker.WORKFLOW)
+            wroteWorkflow = true
+        }
+        val add = g.add()
+        paths.forEach { add.addFilepattern(it) }
+        add.call()
+        val commit = g.commit()
+        paths.forEach { commit.setOnly(it) }
+        commit.setMessage("Add chunk manifest ${manifests.joinToString { it.nameWithoutExtension }}" +
+            if (wroteWorkflow) " and merge workflow" else "").setAuthor(ident()).setCommitter(ident()).call()
+        try {
+            pushQuiet(g, pm, creds, full)
+        } catch (e: IOException) {
+            if (e.message?.contains("workflow", ignoreCase = true) == true)
+                throw IOException("GitHub refused the merge workflow file. The token needs the \"workflow\" scope: create a new token with it (repo + workflow) and sign in again.\n${e.message}")
+            throw e
+        }
+        step("Done", 1f)
+        val sb = StringBuilder("Uploaded $uploaded of ${rels.size} chunk(s) of $fileCount big file(s).\n")
+        sb.append("Manifest pushed: ${manifests.joinToString { it.nameWithoutExtension }}\n")
+        sb.append(if (wroteWorkflow) "Created workflow \"CodeBox merge chunks\". " else "")
+        sb.append("It joins the pieces on GitHub and publishes the file as a release (Build tab, then Downloads tab).\n")
+        return sb.toString()
+    }
 
     private fun fetchG(g: Git, pm: ProgressMonitor): String {
         val r = g.fetch().setCredentialsProvider(credsFor(originOf(g))).setProgressMonitor(pm).call()

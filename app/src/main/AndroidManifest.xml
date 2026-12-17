@@ -9,11 +9,6 @@
     <!-- Run commands inside the installed Termux app (RUN_COMMAND intent) -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
-    <!-- Claude connector: embedded MCP server kept alive by a foreground service -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
     <queries>
         <package android:name="com.termux" />
     </queries>
@@ -35,14 +30,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service
-            android:name=".data.McpService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Local MCP server so the user's Claude assistant can edit their repositories" />
-        </service>
         <receiver
             android:name=".data.TermuxResultReceiver"
             android:exported="false" />

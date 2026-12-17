@@ -116,7 +116,6 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                             DropdownMenuItem(text = { Text("Clone from URL") }, onClick = { menu = false; cloneDlg = true })
                             DropdownMenuItem(text = { Text("Git identity") }, onClick = { menu = false; identityDlg = true })
                             DropdownMenuItem(text = { Text("Storage location") }, onClick = { menu = false; vm.storageDialog = true })
-                            DropdownMenuItem(text = { Text("Claude connector") }, onClick = { menu = false; vm.mcpDialog = true })
                             DropdownMenuItem(text = { Text("Termux setup") }, onClick = { menu = false; vm.termuxDialog = true })
                             DropdownMenuItem(text = { Text("Sign out (${vm.userName})") }, onClick = { menu = false; vm.logout() })
                         }
@@ -140,7 +139,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                         ListItem(
                             headlineContent = { Text(pretty(f)) },
                             supportingContent = {
-                                if (f.name in vm.noGit) Text("⚠ No .git data - open to run git init, or delete it here", maxLines = 2)
+                                if (f.name in vm.noGit) Text("No .git data - open to run git init, or delete it here", maxLines = 2)
                             },
                             trailingContent = {
                                 Box {
@@ -173,7 +172,7 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                         ListItem(
                             headlineContent = { Text(r.fullName) },
                             supportingContent = {
-                                val d = (if (r.isPrivate) "🔒 Private" else "🌐 Public") + (if (r.archived) " · Archived" else "") +
+                                val d = (if (r.isPrivate) "Private" else "Public") + (if (r.archived) " · Archived" else "") +
                                     (if (r.description.isNotBlank()) " · " + r.description else "")
                                 Text(d, maxLines = 2)
                             },

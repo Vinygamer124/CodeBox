@@ -18,6 +18,8 @@ import dev.codebox.data.BuildLog
 import dev.codebox.data.CmdResult
 import dev.codebox.data.FileOps
 import dev.codebox.data.CancelledException
+import dev.codebox.data.ChunkedFile
+import dev.codebox.data.Chunker
 import dev.codebox.data.GhJob
 import dev.codebox.data.GhWorkflow
 import dev.codebox.data.GitHubApi
@@ -33,6 +35,8 @@ import dev.codebox.data.Shell
 import dev.codebox.data.Store
 import dev.codebox.data.TermuxBridge
 import dev.codebox.data.TermuxLink
+import dev.codebox.data.WorkflowForm
+import dev.codebox.data.WorkflowYaml
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -42,6 +46,7 @@ import org.eclipse.jgit.lib.ProgressMonitor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class Screen { LOGIN, HOME, WORK }
@@ -101,7 +106,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // dialogs shared by several screens
     var termuxDialog by mutableStateOf(false)
     var storageDialog by mutableStateOf(false)
-    var mcpDialog by mutableStateOf(false)
     var termuxTest by mutableStateOf<String?>(null)
     var termuxMode by mutableStateOf(store.termuxMode)
 
@@ -128,6 +132,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var loadingRuns by mutableStateOf(false)
     var loadingLog by mutableStateOf(false)
     var workflowChoices by mutableStateOf<List<GhWorkflow>>(emptyList())
+    /** The "Run workflow" form (branch + the workflow's inputs); shown before anything is started. */
+    var workflowForm by mutableStateOf<WorkflowForm?>(null)
 
     // downloads (releases / artifacts) run in the background with their own progress card
     var download by mutableStateOf<DownloadState?>(null)
@@ -659,13 +665,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "file"
     }
 
-    fun importUris(uris: List<Uri>) = bg("Importing…") {
+    private fun sizeOf(uri: Uri): Long {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) return c.getLong(0)
+        }
+        return runCatching { ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
+    }
+
+    /**
+     * Copies the picked files into the current folder. A file bigger than 100 MB is not copied whole: it is cut into
+     * pieces right from the picker stream (no second 100+ MB copy on the phone) and described in a manifest JSON.
+     * Push / Sync then uploads the pieces one by one and creates the workflow that joins them again.
+     */
+    fun importUris(uris: List<Uri>) = bg("Importing…", cancellable = true) {
+        val repo = current
+        val chunked = ArrayList<ChunkedFile>()
+        var copied = 0
         for (u in uris) {
             val name = displayName(u).replace('/', '_')
+            val size = sizeOf(u)
+            if (repo != null && size > Chunker.LIMIT && File(repo, ".git").exists()) {
+                val rel = File(dir, name).relativeTo(repo).path.replace(File.separatorChar, '/')
+                busy = "Splitting $name…"; busyProgress = 0f
+                val cf = ctx.contentResolver.openInputStream(u)?.use { i ->
+                    Chunker.split(i, size, rel, repo, { cancelFlag }) { done ->
+                        busyProgress = done.toFloat() / size
+                        busy = "Splitting $name ${done * 100 / size}%"
+                    }
+                } ?: error("Cannot read $name")
+                chunked.add(cf)
+                continue
+            }
             val out = File(dir, name)
             ctx.contentResolver.openInputStream(u)?.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+            copied++
         }
-        snack = "Imported ${uris.size} file(s)"
+        snack = if (chunked.isEmpty()) "Imported $copied file(s)" else {
+            val id = Chunker.writeManifest(repo!!, chunked)
+            val pieces = chunked.sumOf { it.parts.size }
+            "Imported $copied file(s). ${chunked.size} big file(s) split into $pieces chunks (manifest $id). Tap Sync or Push to upload them."
+        }
         afterChange()
     }
 
@@ -732,20 +771,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pull() = gitTask("Pulling…") { d, p -> git.pull(d, p) }
-    fun push() = gitTask("Pushing…") { d, p -> git.push(d, p) }
+    fun push() = gitTask("Pushing…") { d, p -> uploadChunks(d, p) + git.push(d, p) }
     fun fetch() = gitTask("Fetching…") { d, p -> git.fetch(d, p) }
-    fun commit(msg: String) = gitTask("Committing…") { d, _ -> git.commitAll(d, msg) }
+    fun commit(msg: String) = gitTask("Committing…") { d, _ -> splitBigFiles(d) + git.commitAll(d, msg) }
+
+    /** Contents of the bundled merge workflow (assets/codebox-merge-chunks.yml). */
+    private val mergeYaml: String by lazy { ctx.assets.open("codebox-merge-chunks.yml").bufferedReader().use { it.readText() } }
+
+    /** Big untracked files (> 100 MB) found in the work tree are cut into chunks and kept out of git. */
+    private fun splitBigFiles(d: File): String {
+        val big = git.bigUntracked(d)
+        if (big.isEmpty()) return ""
+        val files = ArrayList<ChunkedFile>()
+        for (rel in big) {
+            val f = File(d, rel)
+            val size = f.length()
+            busy = "Splitting ${f.name}…"; busyProgress = 0f
+            f.inputStream().use { i ->
+                files.add(Chunker.split(i, size, rel, d, { cancelFlag }) { done ->
+                    busyProgress = done.toFloat() / size
+                    busy = "Splitting ${f.name} ${done * 100 / size}%"
+                })
+            }
+        }
+        val id = Chunker.writeManifest(d, files)
+        git.exclude(d, big) // the original stays on the phone but is never committed
+        return "Split ${big.size} big file(s) into ${files.sumOf { it.parts.size }} chunks (manifest $id).\n"
+    }
+
+    /** Pushes waiting chunks one by one, then the manifest + merge workflow. */
+    private fun uploadChunks(d: File, p: ProgressMonitor): String {
+        val head = splitBigFiles(d)
+        return head + git.pushPending(d, p, mergeYaml, { text, frac -> busy = text; busyProgress = frac }, { cancelFlag })
+    }
 
     /** Commit local changes (if any), pull, then push. */
     fun sync(msg: String) = gitTask("Syncing…") { d, p ->
         val sb = StringBuilder()
-        if (git.status(d).changes.isNotEmpty()) sb.append(git.commitAll(d, msg.ifBlank { "Update from CodeBox" })).append('\n')
+        sb.append(splitBigFiles(d))
+        if (git.status(d).changes.any { !it.path.startsWith(Chunker.DIR + "/") }) sb.append(git.commitAll(d, msg.ifBlank { "Update from CodeBox" })).append('\n')
         try {
             sb.append(git.pull(d, p)).append('\n')
         } catch (e: Exception) {
             // Keep the commit info visible and do not push a half-merged state.
             throw java.io.IOException("$sb(committed locally, but NOT pushed)\n${e.message}")
         }
+        sb.append(uploadChunks(d, p))
         sb.append(git.push(d, p))
         sb.toString()
     }
@@ -874,17 +945,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun dispatchNow(d: File, w: GhWorkflow) {
-        val token = store.token ?: error("Not signed in")
-        val name = fullName(d) ?: error("This repository has no GitHub origin")
-        val ref = status?.branch?.ifBlank { null } ?: "main"
-        GitHubApi.dispatch(token, name, w.id, ref)
-        snack = "Started \"${w.name}\" on $ref"
-        delay(2000)
-        runs = GitHubApi.runs(token, name)
+    /** Reads the workflow file on [ref] and returns whether it can be run by hand and which inputs it asks for. */
+    private fun readSpec(token: String, repo: String, w: GhWorkflow, ref: String): WorkflowYaml.Spec = try {
+        WorkflowYaml.parse(GitHubApi.workflowFile(token, repo, w.path, ref))
+    } catch (e: IOException) {
+        throw IOException("Cannot read ${w.path} on $ref: ${e.message}")
     }
 
-    /** Starts the workflow by hand (needs a `workflow_dispatch` trigger); asks which one when there are several. */
+    /** Starts the workflow by hand: always shows the form (branch + inputs) first; asks which one when there are several. */
     fun runWorkflow() {
         val d = current ?: return
         bg("Loading workflows…") {
@@ -893,7 +961,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val list = GitHubApi.workflows(token, name)
             when {
                 list.isEmpty() -> snack = "No active workflows in this repository"
-                list.size == 1 -> dispatchNow(d, list[0])
+                list.size == 1 -> openRunForm(d, list[0])
                 else -> workflowChoices = list
             }
         }
@@ -902,7 +970,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun dispatchWorkflow(w: GhWorkflow) {
         val d = current ?: return
         workflowChoices = emptyList()
-        bg("Starting ${w.name}…") { dispatchNow(d, w) }
+        bg("Reading ${w.name}…") { openRunForm(d, w) }
+    }
+
+    private fun openRunForm(d: File, w: GhWorkflow) {
+        val token = store.token ?: error("Not signed in")
+        val name = fullName(d) ?: error("This repository has no GitHub origin")
+        val branches = runCatching { GitHubApi.branches(token, name) }.getOrDefault(emptyList())
+        val local = status?.branch?.ifBlank { null }
+        val ref = when {
+            local != null && (branches.isEmpty() || local in branches) -> local
+            else -> listOf("main", "master").firstOrNull { it in branches } ?: branches.firstOrNull() ?: "main"
+        }
+        val sp = readSpec(token, name, w, ref)
+        workflowForm = WorkflowForm(w, ref, branches.ifEmpty { listOf(ref) }, sp.dispatch, sp.inputs)
+    }
+
+    /** The user picked another branch in the form: the inputs can differ there, so read them again. */
+    fun changeFormRef(ref: String) {
+        val f = workflowForm ?: return
+        val d = current ?: return
+        workflowForm = f.copy(ref = ref)
+        bg("Reading ${f.workflow.name}…") {
+            val token = store.token ?: error("Not signed in")
+            val name = fullName(d) ?: error("This repository has no GitHub origin")
+            val sp = readSpec(token, name, f.workflow, ref)
+            val now = workflowForm
+            if (now != null && now.workflow.id == f.workflow.id && now.ref == ref)
+                workflowForm = now.copy(dispatchable = sp.dispatch, inputs = sp.inputs)
+        }
+    }
+
+    fun cancelForm() { workflowForm = null }
+
+    /** "Run" in the form: starts the workflow on the chosen branch with the typed inputs. */
+    fun runForm(values: Map<String, String>) {
+        val f = workflowForm ?: return
+        val d = current ?: return
+        workflowForm = null
+        // blank optional inputs are left out so the default from the workflow file applies
+        val send = values.filter { (k, v) -> v.isNotBlank() || f.inputs.firstOrNull { it.name == k }?.type == "boolean" }
+        bg("Starting ${f.workflow.name}…") {
+            val token = store.token ?: error("Not signed in")
+            val name = fullName(d) ?: error("This repository has no GitHub origin")
+            GitHubApi.dispatch(token, name, f.workflow.id, f.ref, send)
+            snack = "Started \"${f.workflow.name}\" on ${f.ref}"
+            delay(2000)
+            runs = GitHubApi.runs(token, name)
+        }
     }
 
     // ---------- releases & artifacts ----------

@@ -177,12 +177,16 @@ object GitHubApi {
      * Resolves a GitHub download endpoint. GitHub answers with a 302 to a pre-signed URL (no token must be sent there).
      * Returns the final URL and whether the token is still needed for it.
      */
+    /** Release assets need octet-stream; the Actions artifact endpoint answers 415 to it and wants the JSON Accept. */
+    private fun acceptFor(path: String, withToken: Boolean) =
+        if (!withToken) "*/*" else if (path.contains("/actions/artifacts/")) "application/vnd.github+json" else "application/octet-stream"
+
     private fun resolveDownload(token: String, path: String): Pair<String, Boolean> {
         var url = "$API/$path"
         var withToken = true
         for (hop in 1..5) {
             val c = open(url, if (withToken) token else null)
-            c.setRequestProperty("Accept", if (withToken) "application/octet-stream" else "*/*")
+            c.setRequestProperty("Accept", acceptFor(path, withToken))
             c.setRequestProperty("Accept-Encoding", "identity")
             c.instanceFollowRedirects = false
             val code = c.responseCode
@@ -219,7 +223,7 @@ object GitHubApi {
                 val (url, withToken) = target
                 val have = if (dest.exists()) dest.length() else 0L
                 val c = open(url, if (withToken) token else null)
-                c.setRequestProperty("Accept", if (withToken) "application/octet-stream" else "*/*")
+                c.setRequestProperty("Accept", acceptFor(path, withToken))
                 c.setRequestProperty("Accept-Encoding", "identity")
                 c.readTimeout = 30_000
                 if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
@@ -299,8 +303,27 @@ object GitHubApi {
             .map { GhWorkflow(it.getLong("id"), it.str("name"), it.str("path")) }
     }
 
-    fun dispatch(token: String, repo: String, workflowId: Long, ref: String) {
-        send("POST", "$API/repos/$repo/actions/workflows/$workflowId/dispatches", token, JSONObject().put("ref", ref))
+    /** Starts a workflow by hand. [inputs] are the `workflow_dispatch` inputs (GitHub wants every value as a string). */
+    fun dispatch(token: String, repo: String, workflowId: Long, ref: String, inputs: Map<String, String> = emptyMap()) {
+        val j = JSONObject().put("ref", ref)
+        if (inputs.isNotEmpty()) {
+            val o = JSONObject()
+            for ((k, v) in inputs) o.put(k, v)
+            j.put("inputs", o)
+        }
+        send("POST", "$API/repos/$repo/actions/workflows/$workflowId/dispatches", token, j)
+    }
+
+    /** The text of a workflow file (e.g. ".github/workflows/build.yml") as it is on [ref]. */
+    fun workflowFile(token: String, repo: String, path: String, ref: String): String {
+        val c = open("$API/repos/$repo/contents/$path?ref=" + java.net.URLEncoder.encode(ref, "UTF-8"), token)
+        c.setRequestProperty("Accept", "application/vnd.github.raw+json")
+        return body(c)
+    }
+
+    fun branches(token: String, repo: String): List<String> {
+        val arr = JSONArray(get("$API/repos/$repo/branches?per_page=100", token))
+        return (0 until arr.length()).map { arr.getJSONObject(it).getString("name") }
     }
 
     // ---- releases / artifacts ----

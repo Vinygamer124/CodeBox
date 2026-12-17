@@ -42,9 +42,17 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.text.input.KeyboardType
+import dev.codebox.data.WfInput
+import dev.codebox.data.WorkflowForm
 import java.io.File
 
-private fun mark(ok: Boolean) = if (ok) "✅" else "❌"
+private fun mark(ok: Boolean) = if (ok) "[OK]" else "[ ! ]"
 
 /** Everything needed to connect CodeBox to the real Termux app, with live status. */
 @Composable
@@ -282,69 +290,88 @@ fun RepoSettingsDialog(vm: AppViewModel, repo: RemoteRepo) {
 }
 
 
-/** Turn the embedded MCP server on and get the URL to paste into Claude (Customize > Connectors > Add custom). */
+/** "Run workflow" form, like on github.com: pick the branch and fill the workflow's own inputs, then Run. */
 @Composable
-fun McpDialog(vm: AppViewModel) {
-    val ctx = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var tick by remember { mutableIntStateOf(0) }
-    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
-    var on by remember { mutableStateOf(vm.store.mcpEnabled) }
-    var tunnel by remember { mutableStateOf("") }
-    val token = if (tick >= 0) vm.store.mcpToken else ""
-    val port = vm.store.mcpPort
-    val host = tunnel.trim().trimEnd('/').removePrefix("https://").removePrefix("http://").substringBefore('/')
-    val url = if (host.isEmpty() || token.isEmpty()) "" else "https://$host/$token/mcp"
-    val cmd = "pkg install -y cloudflared && cloudflared tunnel --url http://127.0.0.1:$port"
-
+fun WorkflowRunDialog(vm: AppViewModel, form: WorkflowForm) {
+    val values = remember(form.workflow.id, form.inputs) {
+        mutableStateMapOf<String, String>().apply { form.inputs.forEach { put(it.name, it.default) } }
+    }
+    var branchMenu by remember { mutableStateOf(false) }
+    val missing = form.inputs.any { it.required && values[it.name].isNullOrBlank() }
     AlertDialog(
-        onDismissRequest = { vm.mcpDialog = false },
-        title = { Text("Claude connector") },
+        onDismissRequest = { vm.cancelForm() },
+        title = { Text("Run ${form.workflow.name}") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Runs an MCP server inside CodeBox so Claude can list, read, create and edit files in your " +
-                        "repositories and run git. Only reachable through the tunnel URL below.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = on, onCheckedChange = {
-                        on = it
-                        if (it) {
-                            if (!dev.codebox.data.McpService.hasNotificationPermission(ctx) && Build.VERSION.SDK_INT >= 33)
-                                askNotif.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                            dev.codebox.data.McpService.start(ctx)
-                        } else dev.codebox.data.McpService.stop(ctx)
-                        tick++
-                    })
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (on) "Server ON (127.0.0.1:$port)" else "Server OFF")
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).heightIn(max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Use workflow from", style = MaterialTheme.typography.labelMedium)
+                Box {
+                    OutlinedButton(onClick = { branchMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Branch: ${form.ref}") }
+                    DropdownMenu(expanded = branchMenu, onDismissRequest = { branchMenu = false }) {
+                        form.branches.forEach { b ->
+                            DropdownMenuItem(text = { Text(b) }, onClick = { branchMenu = false; vm.changeFormRef(b) })
+                        }
+                    }
                 }
-                dev.codebox.data.McpService.lastError?.let { Text("Error: $it", color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-                Text("1. In Termux run (once cloudflared is installed it prints https://….trycloudflare.com):", style = MaterialTheme.typography.titleSmall)
-                Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(cmd)) }, modifier = Modifier.fillMaxWidth()) { Text("Copy Termux command") }
-                Text("2. Paste the tunnel address:", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    value = tunnel, onValueChange = { tunnel = it }, singleLine = true,
-                    placeholder = { Text("https://xxxx.trycloudflare.com") }, modifier = Modifier.fillMaxWidth()
-                )
-                Text("3. Add this URL in Claude: Customize > Connectors > Add > Custom (Web). Leave OAuth empty.", style = MaterialTheme.typography.titleSmall)
-                if (url.isNotEmpty()) {
-                    Text(url, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(url)) }, modifier = Modifier.fillMaxWidth()) { Text("Copy connector URL") }
+                if (!form.dispatchable) {
+                    Text(
+                        "This workflow has no workflow_dispatch trigger on ${form.ref}, so GitHub refuses to start it by hand. " +
+                            "Add \"workflow_dispatch:\" under \"on:\" in the workflow file and push it.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
+                    )
+                } else if (form.inputs.isEmpty()) {
+                    Text("This workflow has no inputs.", style = MaterialTheme.typography.bodySmall)
                 }
-                Text(
-                    "The URL contains a secret key: anyone who has it can edit your repositories. " +
-                        "A quick tunnel gets a new address every time it restarts.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                OutlinedButton(
-                    onClick = { vm.store.mcpToken = dev.codebox.data.McpService.newToken(); if (on) dev.codebox.data.McpService.start(ctx); tick++ },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Generate new secret key") }
+                form.inputs.forEach { inp -> WorkflowInputField(inp, values) }
             }
         },
-        confirmButton = { TextButton(onClick = { vm.mcpDialog = false }) { Text("Close") } }
+        confirmButton = {
+            TextButton(enabled = form.dispatchable && !missing, onClick = { vm.runForm(values.toMap()) }) { Text("Run") }
+        },
+        dismissButton = { TextButton(onClick = { vm.cancelForm() }) { Text("Cancel") } }
     )
+}
+
+@Composable
+private fun WorkflowInputField(inp: WfInput, values: MutableMap<String, String>) {
+    val label = inp.name + if (inp.required) " *" else ""
+    when (inp.type) {
+        "boolean" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                if (inp.description.isNotBlank()) Text(inp.description, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = values[inp.name] == "true", onCheckedChange = { values[inp.name] = it.toString() })
+        }
+        "choice" -> {
+            var open by remember { mutableStateOf(false) }
+            Column {
+                Text(label, style = MaterialTheme.typography.labelMedium)
+                if (inp.description.isNotBlank()) Text(inp.description, style = MaterialTheme.typography.bodySmall)
+                Box {
+                    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(values[inp.name].orEmpty().ifBlank { "Select…" })
+                    }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        inp.options.forEach { o ->
+                            DropdownMenuItem(text = { Text(o) }, onClick = { values[inp.name] = o; open = false })
+                        }
+                    }
+                }
+            }
+        }
+        else -> Column {
+            OutlinedTextField(
+                value = values[inp.name].orEmpty(),
+                onValueChange = { values[inp.name] = it },
+                label = { Text(label) },
+                keyboardOptions = if (inp.type == "number") KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (inp.description.isNotBlank()) Text(inp.description, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
