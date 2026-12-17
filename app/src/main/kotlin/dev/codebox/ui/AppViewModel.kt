@@ -230,6 +230,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** JGit progress monitor wired to the overlay: text, percentage bar and the Cancel button. */
     private fun prog(label: String) = Progress(onFraction = { busyProgress = it }, cancelled = { cancelFlag }) { busy = "$label $it" }
 
+    /** The message plus the real cause (JGit wraps everything in "Exception caught during execution of ... command"). */
+    private fun explain(e: Throwable): String {
+        val m = e.message ?: e.toString()
+        val root = generateSequence(e) { it.cause }.last()
+        val rm = root.message
+        return if (root !== e && rm != null && rm !in m) "$m: ${root.javaClass.simpleName}: $rm" else m
+    }
+
     private fun bg(label: String? = null, cancellable: Boolean = false, block: suspend () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             if (label != null) {
@@ -239,7 +247,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 block()
             } catch (e: Throwable) {
-                snack = if (cancelFlag) "Cancelled" else (e.message ?: e.toString())
+                snack = if (cancelFlag) "Cancelled" else explain(e)
             } finally {
                 if (label != null && activeTasks.decrementAndGet() == 0) {
                     busy = null; busyProgress = null; busyCancellable = false; cancelFlag = false

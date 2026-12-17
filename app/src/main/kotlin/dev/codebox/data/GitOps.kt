@@ -170,27 +170,39 @@ class GitOps(private val store: Store) {
         return sb.toString()
     }
 
-    private fun stageAll(g: Git) {
-        if (!File(g.repository.workTree, Chunker.DIR).exists()) {
-            g.add().addFilepattern(".").call()
-            g.add().addFilepattern(".").setUpdate(true).call() // picks up deletions
-            return
+    private fun rootMsg(e: Throwable): String {
+        var t: Throwable = e
+        while (t.cause != null && t.cause !== t) t = t.cause!!
+        return t.javaClass.simpleName + ": " + (t.message ?: "no details")
+    }
+
+    /** Stages [paths]; when it fails, retries file by file so the error names the file and the real cause. */
+    private fun addSafe(g: Git, paths: Collection<String>, update: Boolean = false) {
+        if (paths.isEmpty()) return
+        try {
+            val c = g.add().setUpdate(update)
+            paths.forEach { c.addFilepattern(it) }
+            c.call()
+        } catch (e: Throwable) {
+            if (e is CancelledException) throw e
+            for (p in paths) {
+                try {
+                    g.add().setUpdate(update).addFilepattern(p).call()
+                } catch (e2: Throwable) {
+                    val size = File(g.repository.workTree, p).let { if (it.isFile) " (${FileOps.humanSize(it.length())})" else "" }
+                    throw IOException("Cannot stage $p$size - ${rootMsg(e2)}")
+                }
+            }
+            throw IOException("Cannot stage files - ${rootMsg(e)}")
         }
+    }
+
+    private fun stageAll(g: Git) {
         // Chunk files are uploaded one by one by pushPending(), never together with a normal commit.
         val skip = Chunker.DIR + "/"
         val s = g.status().call()
-        val add = (s.untracked + s.modified + s.conflicting).filter { !it.startsWith(skip) }
-        if (add.isNotEmpty()) {
-            val c = g.add()
-            add.forEach { c.addFilepattern(it) }
-            c.call()
-        }
-        val gone = s.missing.filter { !it.startsWith(skip) }
-        if (gone.isNotEmpty()) {
-            val c = g.add().setUpdate(true)
-            gone.forEach { c.addFilepattern(it) }
-            c.call()
-        }
+        addSafe(g, (s.untracked + s.modified + s.conflicting).filter { !it.startsWith(skip) })
+        addSafe(g, s.missing.filter { !it.startsWith(skip) }, update = true) // picks up deletions
     }
 
     private fun doCommit(g: Git, msg: String): String {
@@ -380,7 +392,7 @@ class GitOps(private val store: Store) {
             step("Uploading chunk ${i + 1}/${rels.size}", i.toFloat() / total)
             if (!File(wt, rel).isFile) throw IOException("Chunk file $rel is missing - import the big file again")
             if (headHas(repo, rel)) continue // committed by an earlier, interrupted run
-            g.add().addFilepattern(rel).call()
+            addSafe(g, listOf(rel))
             // [skip ci]: do not start a build for every single piece; the last push (manifest) triggers the real runs.
             g.commit().setOnly(rel).setMessage("Upload chunk ${i + 1}/${rels.size}: ${rel.substringAfterLast('/')} [skip ci]")
                 .setAuthor(ident()).setCommitter(ident()).call()
@@ -399,9 +411,7 @@ class GitOps(private val store: Store) {
             paths.add(Chunker.WORKFLOW)
             wroteWorkflow = true
         }
-        val add = g.add()
-        paths.forEach { add.addFilepattern(it) }
-        add.call()
+        addSafe(g, paths)
         val commit = g.commit()
         paths.forEach { commit.setOnly(it) }
         commit.setMessage("Add chunk manifest ${manifests.joinToString { it.nameWithoutExtension }}" +
