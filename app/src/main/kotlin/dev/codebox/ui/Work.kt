@@ -4,7 +4,6 @@ package dev.codebox.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.mutableLongStateOf
@@ -52,12 +51,56 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Create
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Construction
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Difference
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
@@ -114,7 +157,12 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState, repo: File) {
     var termInput by rememberSaveable { mutableStateOf("") }
     val imeOpen = WindowInsets.isImeVisible
     var topMenu by remember { mutableStateOf(false) }
+    var zipDlg by remember { mutableStateOf(false) }
+    var zipGit by rememberSaveable { mutableStateOf(false) }
     val uri = LocalUriHandler.current
+    val zipSave = rememberLauncherForActivityResult(CreateTypedDocument()) { u ->
+        if (u != null) vm.exportProject(repo, u, zipGit)
+    }
 
     BackHandler {
         when {
@@ -136,7 +184,10 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState, repo: File) {
                     Box {
                         Column(Modifier.clickable { switcher = true }) {
                             Text(repo.name.replace("__", "/"), maxLines = 1, style = MaterialTheme.typography.titleMedium)
-                            Text("▾ switch repo · ${vm.status?.branch ?: ""}", style = MaterialTheme.typography.bodySmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
+                                Text("switch repo · ${vm.status?.branch ?: ""}", style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         DropdownMenu(expanded = switcher, onDismissRequest = { switcher = false }) {
                             vm.local.forEach { f ->
@@ -152,12 +203,11 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState, repo: File) {
                     Box {
                         IconButton(onClick = { topMenu = true }) { Icon(Icons.Default.MoreVert, "Repository menu") }
                         DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Repository settings…") },
-                                onClick = { topMenu = false; vm.openSettingsFor(repo) }
-                            )
+                            MItem("Download project as ZIP", Icons.Default.FolderZip) { topMenu = false; zipDlg = true }
+                            MItem("Repository settings…", Icons.Default.Settings) { topMenu = false; vm.openSettingsFor(repo) }
                             DropdownMenuItem(
                                 text = { Text("Open on GitHub") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
                                 onClick = {
                                     topMenu = false
                                     uri.openUri(vm.remoteFor(repo)?.htmlUrl?.ifBlank { null } ?: ("https://github.com/" + repo.name.replace("__", "/")))
@@ -174,7 +224,7 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState, repo: File) {
                 // Bàn phím đang mở ở tab Terminal thì ẩn thanh điều hướng cho rộng chỗ gõ
                 if (!(tab == 2 && imeOpen)) {
                     NavigationBar {
-                        listOf("Files" to Icons.Default.List, "Git" to Icons.Default.Share, "Terminal" to Icons.Default.Create, "Build" to Icons.Default.Build, "Downloads" to Icons.Default.ArrowDropDown).forEachIndexed { i, (label, vec) ->
+                        listOf("Files" to Icons.Default.Folder, "Git" to Icons.Default.AccountTree, "Terminal" to Icons.Default.Terminal, "Build" to Icons.Default.Construction, "Downloads" to Icons.Default.Download).forEachIndexed { i, (label, vec) ->
                             NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(vec, label) }, label = { Text(label) })
                         }
                     }
@@ -200,8 +250,60 @@ fun WorkScreen(vm: AppViewModel, snackbar: SnackbarHostState, repo: File) {
                     else -> DownloadsTab(vm)
                 }
             }
+            if (zipDlg) {
+                val zipName = repo.name.replace("__", "-") + ".zip"
+                ProjectZipDialog(repo.name.replace("__", "/"), onDismiss = { zipDlg = false }) { withGit ->
+                    zipGit = withGit; zipDlg = false
+                    zipSave.launch(zipName to mimeFor(zipName))
+                }
+            }
         }
     }
+}
+
+/** Menu row with a Material icon in front. */
+@Composable
+private fun MItem(text: String, icon: ImageVector, onClick: () -> Unit) =
+    DropdownMenuItem(text = { Text(text) }, leadingIcon = { Icon(icon, null) }, onClick = onClick)
+
+/** Icon + label for buttons and chips. */
+@Composable
+private fun IconLabel(icon: ImageVector, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, null, Modifier.size(18.dp))
+        Text(text, maxLines = 1)
+    }
+}
+
+private data class RunLook(val icon: ImageVector, val color: Color, val label: String, val spin: Boolean = false)
+
+/** Icon + colour + word for the state of a GitHub Actions run. */
+@Composable
+private fun runLook(r: GhRun): RunLook {
+    val dark = isSystemInDarkTheme()
+    val green = if (dark) Color(0xFF66BB6A) else Color(0xFF2E7D32)
+    val red = if (dark) Color(0xFFEF5350) else Color(0xFFC62828)
+    val amber = if (dark) Color(0xFFFFCA28) else Color(0xFFB26A00)
+    val blue = if (dark) Color(0xFF64B5F6) else Color(0xFF1565C0)
+    val grey = MaterialTheme.colorScheme.onSurfaceVariant
+    return when {
+        r.status == "queued" || r.status == "waiting" || r.status == "pending" -> RunLook(Icons.Default.Schedule, amber, "Queued")
+        r.status != "completed" -> RunLook(Icons.Default.Sync, blue, "Running", spin = true)
+        r.conclusion == "success" -> RunLook(Icons.Default.CheckCircle, green, "Success")
+        r.conclusion == "cancelled" -> RunLook(Icons.Default.Block, grey, "Cancelled")
+        r.conclusion == "skipped" || r.conclusion == "neutral" -> RunLook(Icons.Default.Block, grey, "Skipped")
+        r.conclusion == "timed_out" -> RunLook(Icons.Default.Schedule, red, "Timed out")
+        else -> RunLook(Icons.Default.Error, red, "Failed")
+    }
+}
+
+@Composable
+private fun StatusIcon(look: RunLook, size: Dp = 18.dp) {
+    val rot = if (look.spin) {
+        val t = rememberInfiniteTransition(label = "spin")
+        t.animateFloat(0f, 360f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "rot").value
+    } else 0f
+    Icon(look.icon, look.label, Modifier.size(size).rotate(rot), tint = look.color)
 }
 
 // ------------------------------------------------------------------ Files
@@ -256,11 +358,11 @@ fun FilesTab(vm: AppViewModel) {
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, label = { Text("Upload") })
-                AssistChip(onClick = { newDlg = false }, label = { Text("＋ File") })
-                AssistChip(onClick = { newDlg = true }, label = { Text("＋ Folder") })
-                AssistChip(onClick = { vm.refreshFiles(); vm.refreshStatus() }, label = { Text("⟳ Refresh") })
-                if (!vm.atRoot()) AssistChip(onClick = { vm.up() }, label = { Text("↑ Up") })
+                AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, leadingIcon = { Icon(Icons.Default.Upload, null, Modifier.size(18.dp)) }, label = { Text("Upload") })
+                AssistChip(onClick = { newDlg = false }, leadingIcon = { Icon(Icons.Default.NoteAdd, null, Modifier.size(18.dp)) }, label = { Text("File") })
+                AssistChip(onClick = { newDlg = true }, leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp)) }, label = { Text("Folder") })
+                AssistChip(onClick = { vm.refreshFiles(); vm.refreshStatus() }, leadingIcon = { Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)) }, label = { Text("Refresh") })
+                if (!vm.atRoot()) AssistChip(onClick = { vm.up() }, leadingIcon = { Icon(Icons.Default.ArrowUpward, null, Modifier.size(18.dp)) }, label = { Text("Up") })
             }
         }
         vm.clip?.let { c ->
@@ -277,10 +379,11 @@ fun FilesTab(vm: AppViewModel) {
         val yellow = if (dark) Color(0xFF4D4300) else Color(0xFFFFF3B0)
         val yellowText = if (dark) Color(0xFFFFE57F) else Color(0xFF7A5C00)
         if (vm.changedFiles.isNotEmpty()) {
-            Text(
-                "● ${vm.changedFiles.size} changed file(s) are highlighted in yellow",
-                Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = yellowText
-            )
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Circle, null, Modifier.size(8.dp), tint = yellowText)
+                Spacer(Modifier.width(6.dp))
+                Text("${vm.changedFiles.size} changed file(s) are highlighted in yellow", fontSize = 12.sp, color = yellowText)
+            }
         }
         AnimatedContent(
             targetState = vm.listing,
@@ -311,7 +414,12 @@ fun FilesTab(vm: AppViewModel) {
                         colors = ListItemDefaults.colors(containerColor = bg),
                         leadingContent = {
                             if (selecting) Checkbox(checked = isSel, onCheckedChange = { vm.toggleSelect(f) })
-                            else Icon(if (item.isDir) Icons.Default.List else Icons.Default.Menu, null)
+                            else Icon(
+                                if (item.isDir) Icons.Default.Folder
+                                else if (f.name.endsWith(".zip", ignoreCase = true)) Icons.Default.FolderZip
+                                else Icons.Default.Description,
+                                null, tint = if (item.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         },
                         headlineContent = { Text(f.name, maxLines = 1, color = if (change != null) yellowText else Color.Unspecified) },
                         supportingContent = {
@@ -325,28 +433,29 @@ fun FilesTab(vm: AppViewModel) {
                             if (!selecting) Box {
                                 IconButton(onClick = { menuFor = f }) { Icon(Icons.Default.MoreVert, "Actions") }
                                 DropdownMenu(expanded = menuFor == f, onDismissRequest = { menuFor = null }) {
-                                    DropdownMenuItem(text = { Text("Select") }, onClick = { menuFor = null; vm.startSelect(f) })
-                                    DropdownMenuItem(text = { Text("Copy") }, onClick = { menuFor = null; vm.clipOne(f, false) })
-                                    DropdownMenuItem(text = { Text("Move") }, onClick = { menuFor = null; vm.clipOne(f, true) })
-                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = f })
-                                    if (!item.isDir) DropdownMenuItem(text = { Text("Edit") }, onClick = { menuFor = null; vm.openFile(f) })
+                                    MItem("Select", Icons.Default.CheckBox) { menuFor = null; vm.startSelect(f) }
+                                    MItem("Copy", Icons.Default.ContentCopy) { menuFor = null; vm.clipOne(f, false) }
+                                    MItem("Move", Icons.Default.OpenWith) { menuFor = null; vm.clipOne(f, true) }
+                                    MItem("Rename", Icons.Default.DriveFileRenameOutline) { menuFor = null; renaming = f }
+                                    if (!item.isDir) MItem("Edit", Icons.Default.Edit) { menuFor = null; vm.openFile(f) }
                                     DropdownMenuItem(
                                         text = { Text(if (item.isDir) "Export as ZIP" else "Download / export") },
+                                        leadingIcon = { Icon(Icons.Default.Download, null) },
                                         onClick = {
                                             menuFor = null; exporting = f
                                             (if (item.isDir) f.name + ".zip" else f.name).let { n -> save.launch(n to mimeFor(n)) }
                                         }
                                     )
                                     if (!item.isDir && f.name.endsWith(".zip", ignoreCase = true))
-                                        DropdownMenuItem(text = { Text("Extract here") }, onClick = { menuFor = null; vm.extract(f) })
+                                        MItem("Extract here", Icons.Default.Unarchive) { menuFor = null; vm.extract(f) }
                                     if (item.isDir)
-                                        DropdownMenuItem(text = { Text("Zip folder") }, onClick = { menuFor = null; vm.zipFolder(f) })
+                                        MItem("Zip folder", Icons.Default.Archive) { menuFor = null; vm.zipFolder(f) }
                                     if (nested)
                                         DropdownMenuItem(
                                             text = { Text("Move out as its own repository") },
                                             onClick = { menuFor = null; vm.promoteNested(f) }
                                         )
-                                    DropdownMenuItem(text = { Text("Delete") }, onClick = { menuFor = null; deleting = listOf(f) })
+                                    MItem("Delete", Icons.Default.Delete) { menuFor = null; deleting = listOf(f) }
                                 }
                             }
                         },
@@ -412,16 +521,25 @@ fun GitTab(vm: AppViewModel) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box {
-                            AssistChip(onClick = { vm.loadBranches(); branchMenu = true }, label = { Text("${st?.branch ?: "…"} ▾") })
+                            AssistChip(
+                                onClick = { vm.loadBranches(); branchMenu = true },
+                                leadingIcon = { Icon(Icons.Default.AccountTree, null, Modifier.size(18.dp)) },
+                                trailingIcon = { Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp)) },
+                                label = { Text(st?.branch ?: "…") }
+                            )
                             DropdownMenu(expanded = branchMenu, onDismissRequest = { branchMenu = false }) {
                                 vm.branches.forEach { b ->
                                     DropdownMenuItem(text = { Text(b) }, onClick = { branchMenu = false; vm.switchBranch(b) })
                                 }
-                                DropdownMenuItem(text = { Text("＋ New branch…") }, onClick = { branchMenu = false; newBranch = true })
+                                MItem("New branch…", Icons.Default.Add) { branchMenu = false; newBranch = true }
                             }
                         }
                         Spacer(Modifier.width(12.dp))
-                        Text("↑${st?.ahead ?: 0}  ↓${st?.behind ?: 0}", fontFamily = FontFamily.Monospace)
+                        Icon(Icons.Default.ArrowUpward, "Ahead", Modifier.size(16.dp))
+                        Text("${st?.ahead ?: 0}", fontFamily = FontFamily.Monospace)
+                        Spacer(Modifier.width(10.dp))
+                        Icon(Icons.Default.ArrowDownward, "Behind", Modifier.size(16.dp))
+                        Text("${st?.behind ?: 0}", fontFamily = FontFamily.Monospace)
                     }
                     Text(st?.remote?.ifBlank { "No remote 'origin'" } ?: "", style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
@@ -435,22 +553,22 @@ fun GitTab(vm: AppViewModel) {
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { vm.commit(msg.ifBlank { "Update from CodeBox" }); msg = "" }, enabled = dirty, modifier = Modifier.weight(1f)) { Text("Commit") }
-                Button(onClick = { vm.sync(msg); msg = "" }, modifier = Modifier.weight(1f)) { Text("Sync") }
+                Button(onClick = { vm.commit(msg.ifBlank { "Update from CodeBox" }); msg = "" }, enabled = dirty, modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.Check, "Commit") }
+                Button(onClick = { vm.sync(msg); msg = "" }, modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.Sync, "Sync") }
             }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { vm.pull() }, modifier = Modifier.weight(1f)) { Text("Pull") }
-                OutlinedButton(onClick = { vm.push() }, modifier = Modifier.weight(1f)) { Text("Push") }
-                OutlinedButton(onClick = { vm.fetch() }, modifier = Modifier.weight(1f)) { Text("Fetch") }
+                OutlinedButton(onClick = { vm.pull() }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.Download, "Pull") }
+                OutlinedButton(onClick = { vm.push() }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.Upload, "Push") }
+                OutlinedButton(onClick = { vm.fetch() }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.CloudDownload, "Fetch") }
             }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { vm.showLog() }, modifier = Modifier.weight(1f)) { Text("Log") }
-                OutlinedButton(onClick = { vm.showDiff() }, modifier = Modifier.weight(1f)) { Text("Diff") }
-                OutlinedButton(onClick = { vm.refreshStatus() }, modifier = Modifier.weight(1f)) { Text("Status") }
+                OutlinedButton(onClick = { vm.showLog() }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.History, "Log") }
+                OutlinedButton(onClick = { vm.showDiff() }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.Difference, "Diff") }
+                OutlinedButton(onClick = { vm.refreshStatus() }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.Info, "Status") }
             }
         }
         item {
@@ -536,7 +654,7 @@ fun TerminalInputBar(vm: AppViewModel, input: String, onInput: (String) -> Unit)
                     hIdx = if (hIdx < 0) vm.history.size - 1 else maxOf(0, hIdx - 1)
                     onInput(vm.history[hIdx])
                 }
-            }, label = { Text("↑ history") })
+            }, leadingIcon = { Icon(Icons.Default.History, null, Modifier.size(18.dp)) }, label = { Text("history") })
         }
         Text(vm.prompt, Modifier.padding(horizontal = 12.dp), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1)
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -590,30 +708,42 @@ fun BuildTab(vm: AppViewModel) {
         if (vm.runs.isEmpty() && !vm.loadingRuns) Text("No runs loaded. Push a commit to trigger the workflow, then refresh.", Modifier.padding(16.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(vm.runs, key = { it.id }) { r ->
-                val icon = when {
-                    r.status != "completed" -> "Running"
-                    r.conclusion == "success" -> "OK"
-                    r.conclusion == "cancelled" -> "Cancelled"
-                    else -> "Failed"
-                }
-                FilterChip(selected = vm.selectedRun == r.id, onClick = { vm.loadBuild(r) }, label = { Text("${r.sha} ${r.branch} · $icon") })
+                val look = runLook(r)
+                val picked = vm.selectedRun == r.id
+                FilterChip(
+                    selected = picked, onClick = { vm.loadBuild(r) },
+                    leadingIcon = { StatusIcon(look) },
+                    label = { Text("${r.sha} ${r.branch}") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = look.color.copy(alpha = 0.10f),
+                        selectedContainerColor = look.color.copy(alpha = 0.28f)
+                    ),
+                    border = BorderStroke(if (picked) 2.dp else 1.dp, look.color.copy(alpha = if (picked) 1f else 0.5f))
+                )
             }
         }
 
         if (sel != null) {
+            val look = runLook(sel)
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                StatusIcon(look, 22.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(look.label, color = look.color, style = MaterialTheme.typography.titleSmall)
+                Text("  ·  ${sel.title}", maxLines = 1, style = MaterialTheme.typography.bodySmall)
+            }
             // actions for the selected run
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
             ) {
                 if (sel.status != "completed") {
-                    AssistChip(onClick = { vm.runAction(sel, "cancel") }, label = { Text("Cancel run") })
+                    AssistChip(onClick = { vm.runAction(sel, "cancel") }, leadingIcon = { Icon(Icons.Default.Stop, null, Modifier.size(18.dp)) }, label = { Text("Cancel run") })
                 } else {
-                    AssistChip(onClick = { vm.runAction(sel, "rerun") }, label = { Text("↻ Re-run") })
-                    if (sel.conclusion == "failure") AssistChip(onClick = { vm.runAction(sel, "rerunFailed") }, label = { Text("↻ Re-run failed") })
+                    AssistChip(onClick = { vm.runAction(sel, "rerun") }, leadingIcon = { Icon(Icons.Default.Replay, null, Modifier.size(18.dp)) }, label = { Text("Re-run") })
+                    if (sel.conclusion == "failure") AssistChip(onClick = { vm.runAction(sel, "rerunFailed") }, leadingIcon = { Icon(Icons.Default.Replay, null, Modifier.size(18.dp)) }, label = { Text("Re-run failed") })
                 }
-                AssistChip(onClick = { if (sel.htmlUrl.isNotBlank()) uri.openUri(sel.htmlUrl) }, label = { Text("↗ GitHub") })
-                AssistChip(onClick = { deleteRun = sel }, label = { Text("Delete") })
+                AssistChip(onClick = { if (sel.htmlUrl.isNotBlank()) uri.openUri(sel.htmlUrl) }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(18.dp)) }, label = { Text("GitHub") })
+                AssistChip(onClick = { deleteRun = sel }, leadingIcon = { Icon(Icons.Default.Delete, null, Modifier.size(18.dp)) }, label = { Text("Delete") })
             }
         }
 
@@ -651,11 +781,11 @@ fun BuildTab(vm: AppViewModel) {
                 FilterChip(selected = showFull, onClick = { showFull = true }, label = { Text("Full log") })
                 AssistChip(
                     onClick = { save.launch("build-${bv.runId}-${if (showFull) "full-log" else "errors"}.txt" to "text/plain") },
-                    enabled = lines.isNotEmpty(), label = { Text("Download") }
+                    enabled = lines.isNotEmpty(), leadingIcon = { Icon(Icons.Default.Download, null, Modifier.size(18.dp)) }, label = { Text("Download") }
                 )
                 AssistChip(
                     onClick = { clipboard.setText(AnnotatedString(lines.joinToString("\n"))); vm.snack = "Copied ${lines.size} line(s)" },
-                    enabled = lines.isNotEmpty(), label = { Text("Copy all") }
+                    enabled = lines.isNotEmpty(), leadingIcon = { Icon(Icons.Default.ContentCopy, null, Modifier.size(18.dp)) }, label = { Text("Copy all") }
                 )
             }
             if (lines.isEmpty()) Text("No errors found in this run's log.", Modifier.padding(16.dp))
@@ -671,19 +801,11 @@ fun BuildTab(vm: AppViewModel) {
             onDismiss = { deleteRun = null }) { deleteRun = null; vm.runAction(r, "delete") }
     }
     if (vm.workflowChoices.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { vm.workflowChoices = emptyList() },
-            title = { Text("Run which workflow?") },
-            text = {
-                Column {
-                    vm.workflowChoices.forEach { w ->
-                        TextButton(onClick = { vm.dispatchWorkflow(w) }) { Text(w.name) }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { vm.workflowChoices = emptyList() }) { Text("Cancel") } }
-        )
+        FormDialog("Run which workflow?", onDismiss = { vm.workflowChoices = emptyList() }) {
+            vm.workflowChoices.forEach { w ->
+                OutlinedButton(onClick = { vm.dispatchWorkflow(w) }, modifier = Modifier.fillMaxWidth()) { Text(w.name) }
+            }
+        }
     }
     vm.workflowForm?.let { WorkflowRunDialog(vm, it) }
 }
@@ -740,8 +862,8 @@ fun DownloadsTab(vm: AppViewModel) {
                             Box {
                                 IconButton(onClick = { menuId = r.id }) { Icon(Icons.Default.MoreVert, "Release actions") }
                                 DropdownMenu(expanded = menuId == r.id, onDismissRequest = { menuId = null }) {
-                                    DropdownMenuItem(text = { Text("Open on GitHub") }, onClick = { menuId = null; if (r.htmlUrl.isNotBlank()) uri.openUri(r.htmlUrl) })
-                                    DropdownMenuItem(text = { Text("Delete release…") }, onClick = { menuId = null; delRelease = r })
+                                    MItem("Open on GitHub", Icons.AutoMirrored.Filled.OpenInNew) { menuId = null; if (r.htmlUrl.isNotBlank()) uri.openUri(r.htmlUrl) }
+                                    MItem("Delete release…", Icons.Default.Delete) { menuId = null; delRelease = r }
                                 }
                             }
                         }
@@ -751,7 +873,7 @@ fun DownloadsTab(vm: AppViewModel) {
                             headlineContent = { Text(a.name, maxLines = 2) },
                             supportingContent = { Text(FileOps.humanSize(a.size)) },
                             trailingContent = {
-                                TextButton(onClick = { vm.assetPath(a)?.let { start(it, a.name, a.size) } }, enabled = idle) { Text("Download") }
+                                IconButton(onClick = { vm.assetPath(a)?.let { start(it, a.name, a.size) } }, enabled = idle) { Icon(Icons.Default.Download, "Download") }
                             }
                         )
                     }
@@ -769,14 +891,14 @@ fun DownloadsTab(vm: AppViewModel) {
                         },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
+                                IconButton(
                                     onClick = { vm.artifactPath(a)?.let { start(it, a.name + ".zip", a.size) } },
                                     enabled = !a.expired && idle
-                                ) { Text("Download") }
+                                ) { Icon(Icons.Default.Download, "Download") }
                                 Box {
                                     IconButton(onClick = { menuId = a.id }) { Icon(Icons.Default.MoreVert, "Artifact actions") }
                                     DropdownMenu(expanded = menuId == a.id, onDismissRequest = { menuId = null }) {
-                                        DropdownMenuItem(text = { Text("Delete artifact…") }, onClick = { menuId = null; delArtifact = a })
+                                        MItem("Delete artifact…", Icons.Default.Delete) { menuId = null; delArtifact = a }
                                     }
                                 }
                             }

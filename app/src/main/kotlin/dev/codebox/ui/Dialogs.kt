@@ -2,6 +2,15 @@
 
 package dev.codebox.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -291,6 +300,62 @@ fun RepoSettingsDialog(vm: AppViewModel, repo: RemoteRepo) {
 
 
 /** "Run workflow" form, like on github.com: pick the branch and fill the workflow's own inputs, then Run. */
+/**
+ * A dialog whose body always scrolls: title and buttons stay pinned, the middle part takes the remaining height
+ * (up to 88% of the screen) and scrolls with a finger drag. AlertDialog clipped tall forms without scrolling.
+ */
+@Composable
+fun FormDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    confirmText: String? = null,
+    confirmEnabled: Boolean = true,
+    onConfirm: () -> Unit = {},
+    dismissText: String = "Cancel",
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val maxH = LocalConfiguration.current.screenHeightDp.dp * 0.88f
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(max = maxH).imePadding(),
+            shape = MaterialTheme.shapes.extraLarge,
+            tonalElevation = 6.dp
+        ) {
+            Column(Modifier.padding(top = 24.dp, bottom = 12.dp)) {
+                Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 24.dp))
+                Spacer(Modifier.height(16.dp))
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = content
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text(dismissText) }
+                    if (confirmText != null) TextButton(enabled = confirmEnabled, onClick = onConfirm) { Text(confirmText) }
+                }
+            }
+        }
+    }
+}
+
+/** Asks whether the project ZIP should contain the .git folder, then lets the caller open the file picker. */
+@Composable
+fun ProjectZipDialog(repoName: String, onDismiss: () -> Unit, onChoose: (includeGit: Boolean) -> Unit) {
+    var withGit by remember { mutableStateOf(false) }
+    FormDialog("Download project as ZIP", onDismiss, confirmText = "Choose location", onConfirm = { onChoose(withGit) }) {
+        Text("Packs $repoName into one ZIP file that you save anywhere on the phone.", style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth().clickable { withGit = !withGit }, verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = withGit, onCheckedChange = { withGit = it })
+            Column {
+                Text("Include .git folder", style = MaterialTheme.typography.bodyMedium)
+                Text("Keeps the full history, but the ZIP gets bigger.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+/** "Run workflow" form, like on github.com: pick the branch and fill the workflow's own inputs, then Run. */
 @Composable
 fun WorkflowRunDialog(vm: AppViewModel, form: WorkflowForm) {
     val values = remember(form.workflow.id, form.inputs) {
@@ -298,40 +363,33 @@ fun WorkflowRunDialog(vm: AppViewModel, form: WorkflowForm) {
     }
     var branchMenu by remember { mutableStateOf(false) }
     val missing = form.inputs.any { it.required && values[it.name].isNullOrBlank() }
-    AlertDialog(
-        onDismissRequest = { vm.cancelForm() },
-        title = { Text("Run ${form.workflow.name}") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).heightIn(max = 460.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Use workflow from", style = MaterialTheme.typography.labelMedium)
-                Box {
-                    OutlinedButton(onClick = { branchMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Branch: ${form.ref}") }
-                    DropdownMenu(expanded = branchMenu, onDismissRequest = { branchMenu = false }) {
-                        form.branches.forEach { b ->
-                            DropdownMenuItem(text = { Text(b) }, onClick = { branchMenu = false; vm.changeFormRef(b) })
-                        }
-                    }
+    FormDialog(
+        title = "Run ${form.workflow.name}",
+        onDismiss = { vm.cancelForm() },
+        confirmText = "Run",
+        confirmEnabled = form.dispatchable && !missing,
+        onConfirm = { vm.runForm(values.toMap()) }
+    ) {
+        Text("Use workflow from", style = MaterialTheme.typography.labelMedium)
+        Box {
+            OutlinedButton(onClick = { branchMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Branch: ${form.ref}") }
+            DropdownMenu(expanded = branchMenu, onDismissRequest = { branchMenu = false }) {
+                form.branches.forEach { b ->
+                    DropdownMenuItem(text = { Text(b) }, onClick = { branchMenu = false; vm.changeFormRef(b) })
                 }
-                if (!form.dispatchable) {
-                    Text(
-                        "This workflow has no workflow_dispatch trigger on ${form.ref}, so GitHub refuses to start it by hand. " +
-                            "Add \"workflow_dispatch:\" under \"on:\" in the workflow file and push it.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
-                    )
-                } else if (form.inputs.isEmpty()) {
-                    Text("This workflow has no inputs.", style = MaterialTheme.typography.bodySmall)
-                }
-                form.inputs.forEach { inp -> WorkflowInputField(inp, values) }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = form.dispatchable && !missing, onClick = { vm.runForm(values.toMap()) }) { Text("Run") }
-        },
-        dismissButton = { TextButton(onClick = { vm.cancelForm() }) { Text("Cancel") } }
-    )
+        }
+        if (!form.dispatchable) {
+            Text(
+                "This workflow has no workflow_dispatch trigger on ${form.ref}, so GitHub refuses to start it by hand. " +
+                    "Add \"workflow_dispatch:\" under \"on:\" in the workflow file and push it.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
+            )
+        } else if (form.inputs.isEmpty()) {
+            Text("This workflow has no inputs.", style = MaterialTheme.typography.bodySmall)
+        }
+        form.inputs.forEach { inp -> WorkflowInputField(inp, values) }
+    }
 }
 
 @Composable

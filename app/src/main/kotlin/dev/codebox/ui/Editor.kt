@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -19,7 +22,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -59,7 +67,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import java.io.File
 
-private val SYMBOLS = listOf("⇥" to "  ", "{" to "{", "}" to "}", "(" to "(", ")" to ")", "[" to "[", "]" to "]",
+private val SYMBOLS = listOf("Tab" to "  ", "{" to "{", "}" to "}", "(" to "(", ")" to ")", "[" to "[", "]" to "]",
     "\"" to "\"", "'" to "'", ";" to ";", ":" to ":", "<" to "<", ">" to ">", "=" to "=", "/" to "/", "\\" to "\\",
     "$" to "$", "#" to "#", "&" to "&", "|" to "|", "_" to "_", "-" to "-", "+" to "+", "*" to "*")
 
@@ -211,14 +219,20 @@ fun EditorScreen(vm: AppViewModel, file: File) {
             TopAppBar(
                 title = {
                     Column {
-                        Text(file.name + if (dirty) " •" else "", maxLines = 1, style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(file.name, maxLines = 1, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                            if (dirty) {
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Default.Circle, "Unsaved changes", Modifier.size(8.dp), tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                         Text(pos, style = MaterialTheme.typography.bodySmall)
                     }
                 },
                 navigationIcon = { IconButton(onClick = { close() }) { Icon(Icons.Default.Close, "Close") } },
                 actions = {
-                    TextButton(onClick = { doUndo() }, enabled = undo.isNotEmpty() && cur != null) { Text("↶") }
-                    TextButton(onClick = { doRedo() }, enabled = redo.isNotEmpty() && cur != null) { Text("↷") }
+                    IconButton(onClick = { doUndo() }, enabled = undo.isNotEmpty() && cur != null) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+                    IconButton(onClick = { doRedo() }, enabled = redo.isNotEmpty() && cur != null) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
                     IconButton(onClick = { findOpen = !findOpen }) { Icon(Icons.Default.Search, "Find") }
                     TextButton(
                         onClick = { tf?.let { vm.saveFile(file, it.text); original = it.text } },
@@ -248,8 +262,8 @@ fun EditorScreen(vm: AppViewModel, file: File) {
                                 value = findText, onValueChange = { findText = it; info = "" }, singleLine = true,
                                 label = { Text("Find") }, modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = { findNext(false) }) { Text("▲") }
-                            TextButton(onClick = { findNext(true) }) { Text("▼") }
+                            IconButton(onClick = { findNext(false) }) { Icon(Icons.Default.KeyboardArrowUp, "Previous match") }
+                            IconButton(onClick = { findNext(true) }) { Icon(Icons.Default.KeyboardArrowDown, "Next match") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(

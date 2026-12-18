@@ -18,8 +18,6 @@ import dev.codebox.data.BuildLog
 import dev.codebox.data.CmdResult
 import dev.codebox.data.FileOps
 import dev.codebox.data.CancelledException
-import dev.codebox.data.ChunkedFile
-import dev.codebox.data.Chunker
 import dev.codebox.data.GhJob
 import dev.codebox.data.GhWorkflow
 import dev.codebox.data.GitHubApi
@@ -680,39 +678,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return runCatching { ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
     }
 
-    /**
-     * Copies the picked files into the current folder. A file bigger than 100 MB is not copied whole: it is cut into
-     * pieces right from the picker stream (no second 100+ MB copy on the phone) and described in a manifest JSON.
-     * Push / Sync then uploads the pieces one by one and creates the workflow that joins them again.
-     */
+    /** Copies the picked files into the current folder. */
     fun importUris(uris: List<Uri>) = bg("Importing…", cancellable = true) {
-        val repo = current
-        val chunked = ArrayList<ChunkedFile>()
         var copied = 0
+        var big = 0
         for (u in uris) {
             val name = displayName(u).replace('/', '_')
-            val size = sizeOf(u)
-            if (repo != null && size > Chunker.LIMIT && File(repo, ".git").exists()) {
-                val rel = File(dir, name).relativeTo(repo).path.replace(File.separatorChar, '/')
-                busy = "Splitting $name…"; busyProgress = 0f
-                val cf = ctx.contentResolver.openInputStream(u)?.use { i ->
-                    Chunker.split(i, size, rel, repo, { cancelFlag }) { done ->
-                        busyProgress = done.toFloat() / size
-                        busy = "Splitting $name ${done * 100 / size}%"
-                    }
-                } ?: error("Cannot read $name")
-                chunked.add(cf)
-                continue
-            }
+            if (sizeOf(u) > 100_000_000L) big++
             val out = File(dir, name)
             ctx.contentResolver.openInputStream(u)?.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
             copied++
         }
-        snack = if (chunked.isEmpty()) "Imported $copied file(s)" else {
-            val id = Chunker.writeManifest(repo!!, chunked)
-            val pieces = chunked.sumOf { it.parts.size }
-            "Imported $copied file(s). ${chunked.size} big file(s) split into $pieces chunks (manifest $id). Tap Sync or Push to upload them."
-        }
+        snack = "Imported $copied file(s)" +
+            if (big > 0) ". $big file(s) are over 100 MB: GitHub refuses them, so Commit skips them." else ""
         afterChange()
     }
 
@@ -721,6 +699,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (f.isDirectory) FileOps.zip(os, listOf(f to f.name))
         else os.use { o -> f.inputStream().use { it.copyTo(o) } }
         snack = "Exported ${f.name}"
+    }
+
+    /** Zips the whole project folder (optionally without .git) into a user-chosen document. */
+    fun exportProject(repo: File, uri: Uri, includeGit: Boolean) = bg("Zipping project…") {
+        val os = ctx.contentResolver.openOutputStream(uri) ?: error("Cannot write there")
+        val items = repo.listFiles().orEmpty().filter { includeGit || it.name != ".git" }.map { it to it.name }
+        val root = repo.name.replace("__", "/").substringAfterLast('/')
+        FileOps.zip(os, items.map { (f, n) -> f to "$root/$n" })
+        snack = "Saved $root.zip"
     }
 
     /** Writes [text] to a user-chosen document (used by the "Download log / errors" button). */
@@ -779,52 +766,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pull() = gitTask("Pulling…") { d, p -> git.pull(d, p) }
-    fun push() = gitTask("Pushing…") { d, p -> uploadChunks(d, p) + git.push(d, p) }
+    fun push() = gitTask("Pushing…") { d, p -> git.push(d, p) }
     fun fetch() = gitTask("Fetching…") { d, p -> git.fetch(d, p) }
-    fun commit(msg: String) = gitTask("Committing…") { d, _ -> splitBigFiles(d) + git.commitAll(d, msg) }
-
-    /** Contents of the bundled merge workflow (assets/codebox-merge-chunks.yml). */
-    private val mergeYaml: String by lazy { ctx.assets.open("codebox-merge-chunks.yml").bufferedReader().use { it.readText() } }
-
-    /** Big untracked files (> 100 MB) found in the work tree are cut into chunks and kept out of git. */
-    private fun splitBigFiles(d: File): String {
-        val big = git.bigUntracked(d)
-        if (big.isEmpty()) return ""
-        val files = ArrayList<ChunkedFile>()
-        for (rel in big) {
-            val f = File(d, rel)
-            val size = f.length()
-            busy = "Splitting ${f.name}…"; busyProgress = 0f
-            f.inputStream().use { i ->
-                files.add(Chunker.split(i, size, rel, d, { cancelFlag }) { done ->
-                    busyProgress = done.toFloat() / size
-                    busy = "Splitting ${f.name} ${done * 100 / size}%"
-                })
-            }
-        }
-        val id = Chunker.writeManifest(d, files)
-        git.exclude(d, big) // the original stays on the phone but is never committed
-        return "Split ${big.size} big file(s) into ${files.sumOf { it.parts.size }} chunks (manifest $id).\n"
-    }
-
-    /** Pushes waiting chunks one by one, then the manifest + merge workflow. */
-    private fun uploadChunks(d: File, p: ProgressMonitor): String {
-        val head = splitBigFiles(d)
-        return head + git.pushPending(d, p, mergeYaml, { text, frac -> busy = text; busyProgress = frac }, { cancelFlag })
-    }
+    fun commit(msg: String) = gitTask("Committing…") { d, _ -> git.commitAll(d, msg) }
 
     /** Commit local changes (if any), pull, then push. */
     fun sync(msg: String) = gitTask("Syncing…") { d, p ->
         val sb = StringBuilder()
-        sb.append(splitBigFiles(d))
-        if (git.status(d).changes.any { !it.path.startsWith(Chunker.DIR + "/") }) sb.append(git.commitAll(d, msg.ifBlank { "Update from CodeBox" })).append('\n')
+        if (git.status(d).changes.isNotEmpty()) sb.append(git.commitAll(d, msg.ifBlank { "Update from CodeBox" })).append('\n')
         try {
             sb.append(git.pull(d, p)).append('\n')
         } catch (e: Exception) {
             // Keep the commit info visible and do not push a half-merged state.
             throw java.io.IOException("$sb(committed locally, but NOT pushed)\n${e.message}")
         }
-        sb.append(uploadChunks(d, p))
         sb.append(git.push(d, p))
         sb.toString()
     }
