@@ -58,6 +58,34 @@ class Store(ctx: Context) {
         get() = sp.getString("login", "") ?: ""
         set(v) { sp.edit().putString("login", v).apply() }
 
+    /** login -> {t: encrypted token, n: git name, e: git email} */
+    private fun accountsJson() = org.json.JSONObject(sp.getString("accounts", "{}") ?: "{}")
+
+    fun accounts(): List<String> =
+        (accountsJson().keys().asSequence().toList() + listOf(login).filter { it.isNotBlank() && token != null })
+            .distinct().sorted()
+
+    /** Remembers the active account so it can be switched back to. */
+    fun saveActive() {
+        val raw = sp.getString("token", null) ?: return
+        if (login.isBlank()) return
+        val o = accountsJson().put(login, org.json.JSONObject().put("t", raw).put("n", gitName).put("e", gitEmail))
+        sp.edit().putString("accounts", o.toString()).apply()
+    }
+
+    fun activate(name: String): Boolean {
+        val a = accountsJson().optJSONObject(name) ?: return false
+        sp.edit().putString("token", a.getString("t")).putString("login", name)
+            .putString("gitName", a.optString("n")).putString("gitEmail", a.optString("e")).apply()
+        return true
+    }
+
+    fun removeAccount(name: String) {
+        val o = accountsJson()
+        o.remove(name)
+        sp.edit().putString("accounts", o.toString()).apply()
+    }
+
     var gitName: String
         get() = sp.getString("gitName", "") ?: ""
         set(v) { sp.edit().putString("gitName", v).apply() }

@@ -13,14 +13,15 @@ data class RemoteRepo(
 )
 data class GhRun(
     val id: Long, val title: String, val status: String, val conclusion: String,
-    val branch: String, val sha: String, val created: String, val htmlUrl: String = ""
+    val branch: String, val sha: String, val created: String, val htmlUrl: String = "",
+    val workflow: String = ""
 )
 data class GhAsset(val id: Long, val name: String, val size: Long)
 data class GhRelease(
     val id: Long, val tag: String, val name: String, val prerelease: Boolean, val date: String,
     val assets: List<GhAsset>, val htmlUrl: String = ""
 )
-data class GhArtifact(val id: Long, val name: String, val size: Long, val expired: Boolean, val date: String, val branch: String = "")
+data class GhArtifact(val id: Long, val name: String, val size: Long, val expired: Boolean, val date: String, val branch: String = "", val runId: Long = 0)
 data class GhStep(val name: String, val status: String, val conclusion: String)
 data class GhJob(val id: Long, val name: String, val conclusion: String, val status: String = "", val steps: List<GhStep> = emptyList())
 data class GhWorkflow(val id: Long, val name: String, val path: String)
@@ -122,13 +123,13 @@ object GitHubApi {
         return all
     }
 
-    fun runs(token: String, repo: String): List<GhRun> {
-        val arr = JSONObject(get("$API/repos/$repo/actions/runs?per_page=12", token)).getJSONArray("workflow_runs")
+    fun runs(token: String, repo: String, query: String = "per_page=30"): List<GhRun> {
+        val arr = JSONObject(get("$API/repos/$repo/actions/runs?$query", token)).getJSONArray("workflow_runs")
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             GhRun(
                 o.getLong("id"), o.str("display_title").ifBlank { o.str("name") }, o.str("status"),
-                o.str("conclusion"), o.str("head_branch"), o.str("head_sha").take(7), o.str("created_at"), o.str("html_url")
+                o.str("conclusion"), o.str("head_branch"), o.str("head_sha").take(7), o.str("created_at"), o.str("html_url"), o.str("name")
             )
         }
     }
@@ -160,12 +161,13 @@ object GitHubApi {
     }
 
     fun artifacts(token: String, repo: String): List<GhArtifact> {
-        val arr = JSONObject(get("$API/repos/$repo/actions/artifacts?per_page=30", token)).getJSONArray("artifacts")
+        val arr = JSONObject(get("$API/repos/$repo/actions/artifacts?per_page=100", token)).getJSONArray("artifacts")
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             GhArtifact(
                 o.getLong("id"), o.str("name"), o.optLong("size_in_bytes"), o.optBoolean("expired"), o.str("created_at"),
-                o.optJSONObject("workflow_run")?.str("head_branch").orEmpty()
+                o.optJSONObject("workflow_run")?.str("head_branch").orEmpty(),
+                o.optJSONObject("workflow_run")?.optLong("id") ?: 0L
             )
         }
     }

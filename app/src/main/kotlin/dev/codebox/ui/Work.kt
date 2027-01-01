@@ -2,6 +2,7 @@
 
 package dev.codebox.ui
 
+import dev.codebox.data.localTime
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.AlertDialog
@@ -330,6 +331,21 @@ fun FilesTab(vm: AppViewModel) {
     val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.importUris(uris)
     }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) vm.importTree(tree)
+    }
+    var zipPick by remember { mutableStateOf<android.net.Uri?>(null) }
+    var zipFile by remember { mutableStateOf<java.io.File?>(null) }
+    val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { zipPick = it }
+    if (zipPick != null || zipFile != null) ConfirmDialog(
+        "Replace the whole repository?",
+        "Everything in it except .git is deleted, including uncommitted changes and ignored files. Then the ZIP's content is moved to the repository root.",
+        confirm = "Replace", onDismiss = { zipPick = null; zipFile = null }
+    ) {
+        zipPick?.let { vm.replaceFromUri(it) }
+        zipFile?.let { vm.replaceFromFile(it) }
+        zipPick = null; zipFile = null
+    }
     val save = rememberLauncherForActivityResult(CreateTypedDocument()) { uri ->
         val f = exporting
         if (uri != null && f != null) vm.exportTo(f, uri)
@@ -358,6 +374,8 @@ fun FilesTab(vm: AppViewModel) {
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                AssistChip(onClick = { pickZip.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, label = { Text("ZIP → replace repo") })
+                AssistChip(onClick = { folder.launch(null) }, label = { Text("Upload folder") })
                 AssistChip(onClick = { upload.launch(arrayOf("*/*")) }, leadingIcon = { Icon(Icons.Default.Upload, null, Modifier.size(18.dp)) }, label = { Text("Upload") })
                 AssistChip(onClick = { newDlg = false }, leadingIcon = { Icon(Icons.Default.NoteAdd, null, Modifier.size(18.dp)) }, label = { Text("File") })
                 AssistChip(onClick = { newDlg = true }, leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp)) }, label = { Text("Folder") })
@@ -448,6 +466,7 @@ fun FilesTab(vm: AppViewModel) {
                                     )
                                     if (!item.isDir && f.name.endsWith(".zip", ignoreCase = true))
                                         MItem("Extract here", Icons.Default.Unarchive) { menuFor = null; vm.extract(f) }
+                                        MItem("Replace repo with this ZIP…", Icons.Default.Unarchive) { menuFor = null; zipFile = f }
                                     if (item.isDir)
                                         MItem("Zip folder", Icons.Default.Archive) { menuFor = null; vm.zipFolder(f) }
                                     if (nested)
@@ -702,6 +721,12 @@ fun BuildTab(vm: AppViewModel) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("GitHub Actions runs", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             IconButton(onClick = { vm.runWorkflow() }) { Icon(Icons.Default.PlayArrow, "Run workflow") }
+            var clean by remember { mutableStateOf(false) }
+            TextButton(onClick = { clean = true }) { Text("Clear failed") }
+            if (clean) ConfirmDialog("Delete failed runs?", "All cancelled, failed and timed-out runs of this repository, with their logs and artifacts, will be deleted. This cannot be undone.",
+                onDismiss = { clean = false }) { clean = false; vm.deleteBadRuns() }
+            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+            LaunchedEffect(Unit) { if (android.os.Build.VERSION.SDK_INT >= 33) ask.launch("android.permission.POST_NOTIFICATIONS") }
             IconButton(onClick = { vm.loadRuns() }) { Icon(Icons.Default.Refresh, "Refresh") }
         }
         if (vm.loadingRuns || vm.loadingLog) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -713,7 +738,7 @@ fun BuildTab(vm: AppViewModel) {
                 FilterChip(
                     selected = picked, onClick = { vm.loadBuild(r) },
                     leadingIcon = { StatusIcon(look) },
-                    label = { Text("${r.sha} ${r.branch}") },
+                    label = { Column(Modifier.padding(vertical = 4.dp)) { Text("${r.workflow} · ${r.sha}"); Text(localTime(r.created), style = MaterialTheme.typography.labelSmall) } },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = look.color.copy(alpha = 0.10f),
                         selectedContainerColor = look.color.copy(alpha = 0.28f)
@@ -856,7 +881,7 @@ fun DownloadsTab(vm: AppViewModel) {
                                     (r.name.ifBlank { r.tag }) + (if (r.prerelease) "  (pre-release)" else ""),
                                     style = MaterialTheme.typography.titleSmall
                                 )
-                                Text(r.tag + " · " + r.date.take(10), style = MaterialTheme.typography.bodySmall)
+                                Text(r.tag + " · " + localTime(r.date), style = MaterialTheme.typography.bodySmall)
                                 if (r.assets.isEmpty()) Text("No files attached", style = MaterialTheme.typography.bodySmall)
                             }
                             Box {
@@ -871,7 +896,7 @@ fun DownloadsTab(vm: AppViewModel) {
                     items(r.assets, key = { "a${it.id}" }) { a ->
                         ListItem(
                             headlineContent = { Text(a.name, maxLines = 2) },
-                            supportingContent = { Text(FileOps.humanSize(a.size)) },
+                            supportingContent = { Text(FileOps.humanSize(a.size) + " · " + localTime(r.date)) },
                             trailingContent = {
                                 IconButton(onClick = { vm.assetPath(a)?.let { start(it, a.name, a.size) } }, enabled = idle) { Icon(Icons.Default.Download, "Download") }
                             }
@@ -880,12 +905,21 @@ fun DownloadsTab(vm: AppViewModel) {
                 }
             } else {
                 if (vm.artifacts.isEmpty() && !vm.loadingArtifacts) item { Text("No artifacts loaded.", Modifier.padding(16.dp)) }
-                items(vm.artifacts, key = { it.id }) { a ->
+                vm.artifacts.groupBy { it.runId }.forEach { (runId, group) ->
+                  val run = vm.artifactRuns[runId]
+                  item(key = "w$runId") {
+                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text(run?.workflow ?: "Run #$runId", style = MaterialTheme.typography.titleSmall)
+                        Text(localTime(run?.created ?: group.first().date) + (run?.let { " · ${it.sha} · ${it.title}" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    }
+                  }
+                  items(group, key = { it.id }) { a ->
                     ListItem(
                         headlineContent = { Text(a.name, maxLines = 2) },
                         supportingContent = {
                             Text(
-                                FileOps.humanSize(a.size) + " · " + a.date.take(10) +
+                                FileOps.humanSize(a.size) + " · " + localTime(a.date) +
                                     (if (a.branch.isNotBlank()) " · ${a.branch}" else "") + if (a.expired) " · expired" else ""
                             )
                         },
@@ -904,6 +938,7 @@ fun DownloadsTab(vm: AppViewModel) {
                             }
                         }
                     )
+                }
                 }
             }
         }

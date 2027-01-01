@@ -1,5 +1,6 @@
 package dev.codebox.ui
 
+import dev.codebox.data.Notify
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
@@ -306,10 +307,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun login(pat: String) = bg("Signing in…") {
         val t = pat.trim()
         val u = GitHubApi.user(t)
+        store.saveActive()
+        val other = store.login != u.login
         store.token = t
         store.login = u.login
-        if (store.gitName.isBlank()) store.gitName = u.name.ifBlank { u.login }
-        if (store.gitEmail.isBlank()) store.gitEmail = "${u.id}+${u.login}@users.noreply.github.com"
+        if (other || store.gitName.isBlank()) store.gitName = u.name.ifBlank { u.login }
+        if (other || store.gitEmail.isBlank()) store.gitEmail = "${u.id}+${u.login}@users.noreply.github.com"
+        store.saveActive()
+        accounts = store.accounts()
+        clearRemote()
         userName = u.login
         scanLocal()
         screen = Screen.HOME
@@ -317,16 +323,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         saveRemoteCache(remote)
     }
 
-    fun logout() {
-        store.token = null
+    var accounts by mutableStateOf(store.accounts())
+
+    private fun clearRemote() {
         store.remoteCache = ""
-        remote = emptyList()
+        remote = emptyList(); runs = emptyList(); releases = emptyList(); artifacts = emptyList()
+        artifactRuns = emptyMap(); selectedRun = null; buildView = null; runJobs = emptyList()
         current = null
-        screen = Screen.LOGIN
+    }
+
+    fun addAccount() { store.saveActive(); screen = Screen.LOGIN }
+
+    fun cancelLogin() { screen = Screen.HOME }
+
+    fun switchAccount(name: String) {
+        store.saveActive()
+        if (!store.activate(name)) return
+        userName = name
+        clearRemote()
+        screen = Screen.HOME
+        refreshRepos()
+    }
+
+    /** Removes the active account; falls back to another saved one. */
+    fun logout() {
+        store.removeAccount(store.login)
+        store.token = null
+        store.login = ""
+        userName = ""
+        clearRemote()
+        accounts = store.accounts()
+        val next = accounts.firstOrNull()
+        if (next != null) switchAccount(next) else screen = Screen.LOGIN
     }
 
     fun setIdentity(name: String, email: String) {
         store.gitName = name; store.gitEmail = email
+        store.saveActive()
         snack = "Git identity saved"
     }
 
@@ -726,6 +759,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         afterChange()
     }
 
+    /** Replaces everything in the repository (except .git) with the ZIP's content, dropping its wrapper folder. */
+    private fun replaceWith(zip: File) {
+        val repo = current ?: return
+        val tmp = File(ctx.cacheDir, "replace").apply { deleteRecursively() }
+        try {
+            // Unpack first: a broken ZIP must not cost the old files.
+            FileOps.unzip(zip, tmp)
+            File(tmp, "__MACOSX").deleteRecursively()
+            val top = tmp.listFiles().orEmpty()
+            val src = top.singleOrNull()?.takeIf { it.isDirectory && it.name != ".git" } ?: tmp
+            val fresh = src.listFiles().orEmpty().filter { it.name != ".git" }
+            if (fresh.isEmpty()) error("The ZIP is empty, nothing was changed")
+            repo.listFiles().orEmpty().filter { it.name != ".git" }.forEach {
+                if (java.nio.file.Files.isSymbolicLink(it.toPath())) it.delete()
+                else if (!it.deleteRecursively()) error("Cannot delete ${it.name}")
+            }
+            fresh.forEach { it.copyRecursively(File(repo, it.name), overwrite = true) }
+            dir = repo
+            snack = "Repository replaced with ${zip.name}. Check the Git tab, then commit."
+        } finally {
+            tmp.deleteRecursively()
+            afterChange()
+        }
+    }
+
+    fun replaceFromFile(f: File) = bg("Replacing…") { replaceWith(f) }
+
+    fun replaceFromUri(u: Uri) = bg("Replacing…") {
+        val zip = File(ctx.cacheDir, displayName(u).replace('/', '_'))
+        try {
+            ctx.contentResolver.openInputStream(u)?.use { i -> zip.outputStream().use { o -> i.copyTo(o) } }
+                ?: error("Cannot read the ZIP")
+            replaceWith(zip)
+        } finally {
+            zip.delete()
+        }
+    }
+
     fun zipFolder(f: File) = bg("Zipping…") {
         val out = File(f.parentFile, f.name + ".zip")
         FileOps.zip(out.outputStream(), listOf(f to f.name), out)
@@ -766,7 +837,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pull() = gitTask("Pulling…") { d, p -> git.pull(d, p) }
-    fun push() = gitTask("Pushing…") { d, p -> git.push(d, p) }
+    fun push() {
+        gitTask("Pushing…") { d, p -> git.push(d, p) }
+        current?.let { watch(it) }
+    }
     fun fetch() = gitTask("Fetching…") { d, p -> git.fetch(d, p) }
     fun commit(msg: String) = gitTask("Committing…") { d, _ -> git.commitAll(d, msg) }
 
@@ -839,8 +913,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val token = store.token ?: error("Not signed in")
                 val name = fullName(d) ?: error("This repository has no GitHub origin")
                 val before = runs
-                val fresh = GitHubApi.runs(token, name)
+                val fresh = GitHubApi.runs(token, name).sortedByDescending { it.created }
                 runs = fresh
+                if (fresh.any { it.status != "completed" }) watch(d)
                 if (fresh.isEmpty() && !quiet) snack = "No workflow runs yet — push a commit to trigger one"
                 val run = fresh.firstOrNull { it.id == selectedRun }
                 if (run != null) {
@@ -883,6 +958,78 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 loadingLog = false
             }
         }
+    }
+
+    var artifactRuns by mutableStateOf<Map<Long, GhRun>>(emptyMap())
+    private val watching = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** Polls while the app process is alive and notifies when a run finishes. */
+    fun watch(d: File) {
+        val token = store.token ?: return
+        if (!watching.add(d.path)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val name = fullName(d) ?: return@launch
+                val active = HashSet<Long>()
+                var idle = 0
+                var polls = 0
+                while (idle < 8 && polls++ < 480) {
+                    runCatching { GitHubApi.runs(token, name) }.onSuccess { list ->
+                        list.forEach { r ->
+                            if (r.status != "completed") active.add(r.id)
+                            else if (active.remove(r.id)) Notify.run(ctx, name, r)
+                        }
+                        idle = if (active.isEmpty()) idle + 1 else 0
+                    }
+                    kotlinx.coroutines.delay(15_000)
+                }
+            } finally {
+                watching.remove(d.path)
+            }
+        }
+    }
+
+    fun deleteBadRuns() {
+        val d = current ?: return
+        bg("Deleting runs…") {
+            val token = store.token ?: error("Not signed in")
+            val name = fullName(d) ?: error("This repository has no GitHub origin")
+            var n = 0
+            for (status in listOf("cancelled", "failure", "timed_out", "startup_failure")) {
+                GitHubApi.runs(token, name, "per_page=100&status=$status").forEach {
+                    GitHubApi.deleteRun(token, name, it.id); n++
+                }
+            }
+            selectedRun = null; buildView = null; runJobs = emptyList()
+            runs = GitHubApi.runs(token, name)
+            snack = "Deleted $n run(s)"
+        }
+    }
+
+    /** Uploads a whole folder as it is (structure and empty folders included). */
+    fun importTree(tree: Uri) = bg("Importing folder…", cancellable = true) {
+        var files = 0
+        fun copy(docId: String, into: File) {
+            into.mkdirs()
+            val kids = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            ctx.contentResolver.query(kids, arrayOf("document_id", "_display_name", "mime_type"), null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val out = File(into, c.getString(1).replace('/', '_'))
+                    if (out.name == ".git" || out.name == "..") continue
+                    if (c.getString(2) == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) copy(c.getString(0), out)
+                    else {
+                        val u = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+                        ctx.contentResolver.openInputStream(u)?.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                        files++
+                    }
+                }
+            }
+        }
+        val root = android.provider.DocumentsContract.getTreeDocumentId(tree)
+        val top = root.substringAfterLast('/').substringAfterLast(':').ifBlank { "upload" }
+        copy(root, File(dir, top))
+        snack = "Uploaded folder $top ($files file(s))"
+        afterChange()
     }
 
     /** rerun | rerunFailed | cancel | delete */
@@ -1014,7 +1161,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val name = fullName(d) ?: error("This repository has no GitHub origin")
-                artifacts = GitHubApi.artifacts(store.token ?: error("Not signed in"), name)
+                val token = store.token ?: error("Not signed in")
+                artifactRuns = GitHubApi.runs(token, name, "per_page=100").associateBy { it.id }
+                artifacts = GitHubApi.artifacts(token, name).sortedByDescending { it.date }
                 if (artifacts.isEmpty()) snack = "No artifacts in this repository"
             } catch (e: Throwable) {
                 snack = e.message ?: e.toString()

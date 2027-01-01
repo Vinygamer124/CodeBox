@@ -2,6 +2,8 @@
 
 package dev.codebox.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,7 +63,14 @@ fun LoginScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
             Modifier.padding(pad).padding(24.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("CodeBox", style = MaterialTheme.typography.displaySmall)
+            Text(if (vm.accounts.isEmpty()) "CodeBox" else "Accounts", style = MaterialTheme.typography.displaySmall)
+            if (vm.accounts.isNotEmpty()) {
+                androidx.activity.compose.BackHandler { vm.cancelLogin() }
+                vm.accounts.forEach { name ->
+                    OutlinedButton(onClick = { vm.switchAccount(name) }, modifier = Modifier.fillMaxWidth()) { Text("Continue as @$name") }
+                }
+                Text("Add another account", style = MaterialTheme.typography.titleMedium)
+            }
             Text("Your pocket workspace for GitHub: clone, edit, commit, push, run shell commands and read build errors — no Codespaces needed.")
             OutlinedTextField(
                 value = pat, onValueChange = { pat = it },
@@ -93,6 +102,8 @@ private fun pretty(f: File) = f.name.replace("__", "/")
 fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
+    var localQuery by remember { mutableStateOf("") }
+    var accountMenu by remember { mutableStateOf(false) }
     var cloneDlg by remember { mutableStateOf(false) }
     var identityDlg by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -108,6 +119,16 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
             TopAppBar(
                 title = { Text("CodeBox") },
                 actions = {
+                    Box {
+                        TextButton(onClick = { accountMenu = true }) { Text("@${vm.userName} ▾", maxLines = 1) }
+                        DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
+                            vm.accounts.forEach { name ->
+                                DropdownMenuItem(text = { Text((if (name == vm.userName) "✓ " else "    ") + name) },
+                                    onClick = { accountMenu = false; if (name != vm.userName) vm.switchAccount(name) })
+                            }
+                            DropdownMenuItem(text = { Text("+ Add account") }, onClick = { accountMenu = false; vm.addAccount() })
+                        }
+                    }
                     IconButton(onClick = { vm.refreshRepos() }) { Icon(Icons.Default.Refresh, "Refresh") }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Menu") }
@@ -134,8 +155,14 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                 if (vm.local.isEmpty()) {
                     Text("No repositories on this device yet.\nOpen the GitHub tab and tap Clone.", Modifier.padding(24.dp))
                 }
+                OutlinedTextField(
+                    value = localQuery, onValueChange = { localQuery = it }, singleLine = true,
+                    label = { Text("Search on device") },
+                    modifier = Modifier.fillMaxWidth().padding(12.dp)
+                )
+                val mine = remember(vm.local, localQuery) { vm.local.filter { pretty(it).contains(localQuery, ignoreCase = true) } }
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(vm.local, key = { it.name }) { f ->
+                    items(mine, key = { it.name }) { f ->
                         ListItem(
                             headlineContent = { Text(pretty(f)) },
                             supportingContent = {
@@ -154,7 +181,9 @@ fun HomeScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                                     }
                                 }
                             },
-                            modifier = Modifier.animateItem().clickable { vm.open(f) }
+                            modifier = Modifier.animateItem().padding(horizontal = 12.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(16.dp)).clickable { vm.open(f) },
+                            tonalElevation = 3.dp
                         )
                     }
                 }

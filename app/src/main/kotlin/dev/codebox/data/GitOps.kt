@@ -155,6 +155,7 @@ class GitOps(private val store: Store) {
     }
 
     fun status(dir: File): RepoStatus = open(dir).use { g ->
+        keepEmptyDirs(g)
         val s = g.status().call()
         val repo = g.repository
         val branch = repo.branch.orEmpty()
@@ -199,6 +200,20 @@ class GitOps(private val store: Store) {
         }
     }
 
+    /** Git cannot track an empty folder: put a .gitkeep in each one that is not ignored. */
+    private fun keepEmptyDirs(g: Git) {
+        val wt = g.repository.workTree
+        val ignored = g.status().call().ignoredNotInIndex
+        fun walk(d: File) {
+            val rel = d.relativeTo(wt).path.replace(File.separatorChar, '/')
+            if (rel in ignored || java.nio.file.Files.isSymbolicLink(d.toPath())) return
+            val kids = d.listFiles() ?: return
+            if (kids.isEmpty() && d != wt) File(d, ".gitkeep").createNewFile()
+            else kids.filter { it.isDirectory && it.name != ".git" && !File(it, ".git").exists() }.forEach(::walk)
+        }
+        walk(wt)
+    }
+
     /** Stages everything except files GitHub would refuse (> 100 MB). Returns the skipped paths. */
     private fun stageAll(g: Git): List<String> {
         val wt = g.repository.workTree
@@ -215,6 +230,7 @@ class GitOps(private val store: Store) {
     }
 
     fun commitAll(dir: File, msg: String): String = open(dir).use { g ->
+        keepEmptyDirs(g)
         val skipped = stageAll(g)
         val note = if (skipped.isEmpty()) "" else
             "\nSkipped ${skipped.size} file(s) over 100 MB (GitHub refuses them): ${skipped.joinToString()}"
